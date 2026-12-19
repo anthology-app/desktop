@@ -27,7 +27,7 @@
   </tr>
 </table>
 
-<sub>Demo profile with public videos from <a href="https://www.youtube.com/@BlenderStudio">Blender Studio</a> and music from <a href="https://music.youtube.com/">YouTube Music</a>. Playback history and queues are staged. The video player shows likes and estimated dislikes from the optional <a href="https://returnyoutubedislike.com/">Return YouTube Dislike</a> integration.</sub>
+<sub>Demo profile with public videos from <a href="https://www.youtube.com/@BlenderStudio">Blender Studio</a> and music from <a href="https://music.youtube.com/">YouTube Music</a>. Playback history and queues are staged.</sub>
 
 ## Features
 
@@ -37,9 +37,12 @@
 - Back up your library or sync it with paired Android devices over a LAN or VPN.
 - Use keyboard shortcuts, a compact player, and light or dark themes.
 
-No account is required. Your library and history stay on your device by default. Anthology has no telemetry
-and does not import browser cookies. See [privacy and local data](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data)
-for network settings, optional services, and storage controls.
+[Optional community services](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data#optional-community-services) are off by default.
+Enable **SponsorBlock** to skip sponsored segments, **DeArrow** to replace clickbait titles and thumbnails,
+or **Return YouTube Dislike** to see estimated dislike counts.
+
+No account is required. Your library and history stay on your device by default.
+Anthology has no telemetry and does not import browser cookies. See [privacy and local data](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data).
 
 ## License
 

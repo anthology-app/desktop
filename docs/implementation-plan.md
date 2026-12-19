@@ -12,7 +12,7 @@ Current features and installation are summarized in the [README](../README.md); 
 | `src/storage/` | Asynchronous SQLite repositories, migrations, library backup, sync journal, and safe file operations. |
 | `src/sync/`, `shared/` | Optional desktop HTTPS host, pairing, shared relational schema, generated SQL, and cross-platform protocol. |
 | `src/downloads/`, `src/recommendations/`, `src/library-service.vala` | Download ownership, local ranking, saved collections, and background refresh. |
-| `src/desktop/`, `src/community/` | MPRIS, tray and desktop lifecycle; optional SponsorBlock and dislike estimates. |
+| `src/desktop/`, `src/community/` | MPRIS, tray and desktop lifecycle; optional SponsorBlock, DeArrow and Return YouTube Dislike integrations. |
 | `data/`, `po/` | Resources, icons, desktop metadata, and translations. |
 | `tests/`, `packaging/`, `.github/` | Fixtures, optional live checks, native packages, and release publication. |
 
