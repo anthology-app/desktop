@@ -9,6 +9,7 @@ For installation and everyday use, see the [Anthology Wiki](https://github.com/a
 | Change extraction or browsing | [Helper protocol](helper-protocol.md) |
 | Work on Android sync | [Desktop sync](sync.md) and [shared protocol](../shared/protocol-v1.md) |
 | Update icons | [Icon design](icon-design.md) |
+| Review credits and licenses | [Asset attribution](ATTRIBUTION.md) and [third-party dependencies](DEPENDENCIES.md) |
 | Profile the app | [Browsing](browse-measurement.md), [storage](storage-measurement.md) and [playback](playback-measurement.json) |
 | Package the app | [Arch Linux](packaging.md) and [Flatpak](flatpak.md) |
 | Prepare an Arch release | [Release maintenance](releasing.md) |
