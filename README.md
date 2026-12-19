@@ -4,7 +4,7 @@
 
 <h1 align="center">Anthology</h1>
 
-<p align="center">Watch YouTube and listen to YouTube Music in one native Linux app without an account.</p>
+<p align="center">A privacy-focused YouTube and YouTube Music client for Linux.</p>
 
 <p align="center">
   <a href="https://github.com/anthology-app/desktop/wiki/Installation">Installation</a> ·
@@ -37,7 +37,7 @@
 - Back up your library or sync it with paired Android devices over a LAN or VPN.
 - Use keyboard shortcuts, a compact player, and light or dark themes.
 
-Your library and history stay on your device by default. Anthology has no telemetry
+No account is required. Your library and history stay on your device by default. Anthology has no telemetry
 and does not import browser cookies. See [privacy and local data](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data)
 for network settings, optional services, and storage controls.
 
