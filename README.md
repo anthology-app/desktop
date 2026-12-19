@@ -15,18 +15,19 @@
 </p>
 
 <table>
-  <tr><th colspan="2">Video playback</th></tr>
+  <tr><th width="50%">Video Home</th><th width="50%">Music Home</th></tr>
   <tr>
-    <td colspan="2"><img src="assets/screenshots/playback.png" alt="Video player with the queue and suggestions beside a mountain landscape" width="100%"></td>
+    <td><img src="assets/screenshots/video-home.png" alt="Continue Watching and Watch Again with Blender Studio films" width="100%"></td>
+    <td><img src="assets/screenshots/music-home.png" alt="Quick picks, mixes, and recently played albums" width="100%"></td>
   </tr>
-  <tr><th width="50%">Music</th><th width="50%">Library</th></tr>
+  <tr><th>Expanded music player</th><th>Video playback</th></tr>
   <tr>
-    <td><img src="assets/screenshots/music.png" alt="Music home with quick picks, mixes, and recently played collections" width="100%"></td>
-    <td><img src="assets/screenshots/library.png" alt="Liked videos with search and sorting controls in dark mode" width="100%"></td>
+    <td><img src="assets/screenshots/music-player.png" alt="Tycho’s A Walk in the expanded player with the Up Next queue" width="100%"></td>
+    <td><img src="assets/screenshots/video-player.png" alt="Spring by Blender Studio with a video queue and suggestions" width="100%"></td>
   </tr>
 </table>
 
-<sub>Screenshots use fictional titles and original demo artwork.</sub>
+<sub>Demo profile with public videos from <a href="https://www.youtube.com/@BlenderStudio">Blender Studio</a> and music from <a href="https://music.youtube.com/">YouTube Music</a>. Playback history and queues are staged.</sub>
 
 ## Features
 
@@ -54,4 +55,4 @@ OpenAI Codex has assisted with implementation, documentation, and testing.
 
 ## License
 
-[GNU GPL version 3 only](LICENSE). Bundled dependencies retain their upstream licenses and notices.
+[GNU GPL version 3 only](LICENSE). Bundled dependencies retain their upstream licenses and notices. The player shows the [Spring thumbnail](https://www.youtube.com/watch?v=WhWc3b3KhnY) by Blender Animation Studio ([CC BY 4.0](https://studio.blender.org/projects/spring/pages/about/)). Other thumbnails and album covers belong to their respective creators.
