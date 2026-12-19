@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>Anthology</title>
+  <g fill="#241f31">
+    <path d="M7 1h6a2 2 0 0 1 2 2v6h-2V3H7Z"/>
+    <path d="M5 3h6a2 2 0 0 1 2 2v6h-2V5H5Z"/>
+    <path fill-rule="evenodd" d="M3 5h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 3v4l3-2Z"/>
+  </g>
+</svg>

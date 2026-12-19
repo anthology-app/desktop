@@ -1,0 +1,6 @@
+#!/bin/sh
+# The bundle contains provider code; the runtime comes from the system.
+export DENO_NO_UPDATE_CHECK=1
+exec deno run --no-config --no-lock --no-npm --no-remote --cached-only \
+    --no-code-cache --no-prompt --allow-net --allow-env --allow-read \
+    "$(dirname -- "$(readlink -f -- "$0")")/video.js"

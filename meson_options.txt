@@ -1,0 +1,5 @@
+option('live_probes', type: 'boolean', value: false, description: 'Enable account-free live provider probes (requires network and pinned dependencies)')
+option('playback_experiment', type: 'boolean', value: false, description: 'Build the development GTK/libmpv playback harness')
+option('native_app', type: 'boolean', value: true, description: 'Build the GTK/libadwaita desktop application')
+option('ui_tests', type: 'boolean', value: false, description: 'Run application UI checks (requires a display)')
+option('installed_helpers', type: 'boolean', value: false, description: 'Use packaged helpers under libexecdir instead of the source checkout')

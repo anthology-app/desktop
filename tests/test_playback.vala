@@ -1,0 +1,772 @@
+using Anthology;
+
+private class LinkMetadataProvider : FakeProvider {
+    public bool live_media;
+    public override async Json.Object request (string mode, string operation, string value, Cancellable? cancel = null) throws Error {
+        var result = yield base.request (mode, operation, value, cancel);
+        if (operation.has_prefix ("resolve_")) {
+            var metadata = new Json.Object ();
+            metadata.set_string_member ("id", value);
+            metadata.set_string_member ("kind", live_media ? "live" : operation == "resolve_music" ? "song" : "video");
+            metadata.set_string_member ("title", "Resolved public title");
+            metadata.set_string_member ("description", "Public video description\nWith a second line.");
+            metadata.set_boolean_member ("is_live", live_media);
+            metadata.set_string_member ("shorts_status", "unknown");
+            metadata.set_string_member ("artwork_uri", "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg");
+            var creator = new Json.Object ();
+            creator.set_string_member ("id", "UCfixture"); creator.set_string_member ("name", "Resolved creator");
+            var creators = new Json.Array (); creators.add_object_element (creator);
+            metadata.set_array_member ("creators", creators);
+            result.set_object_member ("item", metadata);
+        }
+        return result;
+    }
+}
+
+private async void exercise () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-coordinator-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new FakePlayer ();
+    var provider = new FakeProvider ();
+    var c = new PlaybackCoordinator (library, provider, player);
+    yield c.restore ();
+    assert (player.loads == 0);
+    var first = new MediaItem ("aaaaaaaaaaa", "video", "First");
+    first.duration = 120;
+    first.artwork_uri = "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg";
+    var creator = new MediaItem ("UCfixture", "channel", "Fixture creator");
+    creator.artwork_uri = "https://yt3.ggpht.com/fixture=s480";
+    first.creators = {creator};
+    first.byline = creator.title;
+    yield c.add (first, "video", true);
+    assert (player.loads == 1 && c.loaded);
+    assert (player.loaded_title == "First");
+    player.seconds = 37;
+    yield c.add (new MediaItem ("bbbbbbbbbbb", "song", "Second"), "music", true);
+    assert (c.mode == "music" && c.video.tracks.length == 1 && c.music.tracks.length == 1);
+    assert (provider.last_operation == "resolve_music");
+    assert (c.video.seconds == 37 && player.loads == 2);
+    assert (player.loaded_title == "Second");
+    yield c.select ("video", 0);
+    assert (player.position == 37 && c.mode == "video");
+    assert (player.loaded_title == "First");
+    c.pause ();
+    assert (player.paused);
+    c.seek (45);
+    assert (player.position == 45);
+    yield c.add (first, "video");
+    assert (c.video.tracks[0].entry.id != c.video.tracks[1].entry.id);
+    string id = c.video.tracks[0].entry.id;
+    yield c.edit ("video", 0, 1);
+    assert (c.video.tracks[1].entry.id == id && c.video.index () == 1);
+    yield c.options ("video", true, "all");
+    assert (c.video.next () == 0);
+    c.video.select (0);
+    assert (c.video.next () == 1);
+    yield c.options ("video", false, "one");
+    assert (c.video.next (true) == 0 && c.video.next () == 1);
+    // Restore the playing selection before recording its position.
+    c.video.current = id;
+    yield c.checkpoint (true);
+    yield c.close ();
+    assert (player.closed);
+    yield library.close ();
+
+    library = yield Storage.Library.open (path);
+    player = new FakePlayer ();
+    c = new PlaybackCoordinator (library, provider, player);
+    yield c.restore ();
+    assert (player.loads == 0 && c.video.index () == 1 && c.video.seconds == 45);
+    assert (c.video.tracks[0].item.artwork_uri == first.artwork_uri);
+    assert (c.video.tracks[0].item.byline == "Fixture creator");
+    assert (c.video.tracks[0].item.creators[0].artwork_uri == creator.artwork_uri);
+    assert (c.video.repeat_mode == "one" && c.music.tracks.length == 1);
+    yield c.select ("video", 1);
+    assert (player.seconds == 45);
+    yield c.advance (true);
+    assert (!c.busy && player.seconds == 0 && c.loaded); // repeat one restarts at zero.
+    yield c.options ("video", false, "off");
+    yield c.advance (true);
+    assert (!c.loaded && !c.busy && player.stopped && c.video.seconds == 0);
+    yield c.select ("video", 1);
+    assert (player.seconds == 0);
+    yield c.edit ("video", 1, 0, true);
+    assert (player.stopped && !c.loaded && c.video.current == null);
+    // Resolution failure remains retryable and retains the queue.
+    provider.fail = true;
+    yield c.select ("video", 0);
+    assert (!c.loaded && !c.busy && c.video.tracks.length == 1);
+    provider.fail = false;
+    yield c.retry ();
+    assert (c.loaded);
+    // Player failures before FILE_LOADED receive one bounded URL refresh.
+    player.defer_load = true;
+    yield c.select ("video", 0);
+    int calls = provider.calls;
+    player.failed ();
+    while (c.busy) {
+        Timeout.add (1, () => { exercise.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (provider.calls == calls + 1 && !c.loaded);
+    player.failed ();
+    assert (!c.loaded && player.stopped && provider.calls == calls + 1);
+    player.defer_load = false;
+    yield c.retry ();
+    assert (c.loaded);
+    player.seconds = 61;
+    yield c.advance (); // Manual next at the end must flush unfinished media.
+    assert (!c.busy && !c.loaded && c.video.seconds == 61);
+    yield c.select ("video", 0);
+    assert (player.seconds == 61);
+    // Shutdown during extraction cancels it and drains owned work before returning.
+    provider.slow = true;
+    bool selected = false;
+    c.select.begin ("music", 0, false, false, null, () => { selected = true; });
+    while (!provider.resolving) {
+        Timeout.add (1, () => { exercise.callback (); return Source.REMOVE; }); yield;
+    }
+    yield c.close ();
+    assert (selected && provider.cancelled && player.closed && !c.busy);
+    yield library.close ();
+    FileUtils.unlink (path);
+    FileUtils.unlink (path + "-wal");
+    FileUtils.unlink (path + "-shm");
+    DirUtils.remove (directory);
+}
+
+private async void exercise_media_contexts () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-media-contexts-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var provider = new FakeProvider ();
+    var c = new PlaybackCoordinator (library, provider, new FakePlayer ());
+    yield c.restore (); yield c.configure_music_preload (0);
+    yield c.add (new MediaItem ("aaaaaaaaaaa", "song", "Shared fixture song"), "music");
+    yield c.add (new MediaItem ("aaaaaaaaaaa", "video", "Shared fixture video"), "video");
+    yield c.add (new MediaItem ("bbbbbbbbbbb", "video", "Explicit music video"), "music");
+    yield c.close (); yield library.close ();
+    library = yield Storage.Library.open (path);
+    c = new PlaybackCoordinator (library, provider, new FakePlayer ());
+    yield c.restore (); yield c.configure_music_preload (0);
+    assert (c.music.tracks[0].item.kind == "song" && c.video.tracks[0].item.kind == "video");
+    assert (c.music.tracks[1].item.kind == "video");
+    yield c.select ("music", 0); assert (provider.last_operation == "resolve_music");
+    yield c.select ("video", 0); assert (provider.last_operation == "resolve_video");
+    yield c.select ("music", 1); assert (provider.last_operation == "resolve_video");
+    yield c.close (); yield library.close ();
+    foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
+    DirUtils.remove (directory);
+}
+
+private async void exercise_collections () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-collections-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new FakePlayer ();
+    var provider = new FakeProvider ();
+    var c = new PlaybackCoordinator (library, provider, player);
+    yield c.restore ();
+    var previous = new MediaItem ("aaaaaaaaaaa", "video", "Previous video");
+    var song = new MediaItem ("bbbbbbbbbbb", "song", "Collection song");
+    var second = new MediaItem ("ccccccccccc", "song", "Second collection song");
+    var unavailable = new MediaItem ("ddddddddddd", "song", "Unavailable song");
+    unavailable.unavailable = true;
+    // A video discovered in Music must retain video playback, while songs use
+    // the audio resolver. Both belong to the Music queue/navigation context.
+    yield c.play_collection ({new MediaItem ("fffffffffff", "video", "Music video")}, "music");
+    assert (c.loaded && c.mode == "music" && provider.last_operation == "resolve_video");
+    var album = new MediaItem ("MPREfixture", "album", "Fixture album");
+    yield c.play_collection ({song}, "music", false, album);
+    assert (c.loaded && c.mode == "music" && provider.last_operation == "resolve_music");
+    yield library.run ((r) => { assert (r.activity.recent_collections ("music")[0].identity == album.id); });
+    yield c.add (new MediaItem ("eeeeeeeeeee", "song", "Old queue entry"), "music");
+    yield c.add (previous, "video", true);
+    player.seconds = 37;
+    int loads = player.loads;
+    int queue_toasts = 0;
+    c.message.connect ((text) => { if (text == "Added to queue") queue_toasts++; });
+    // Nonplayable entries are ignored; repeated media keep distinct occurrences.
+    yield c.play_collection ({song, unavailable, new MediaItem ("UCfixture", "artist", "Artist"), song}, "music");
+    assert (c.mode == "music" && c.loaded && player.loads == loads + 1 && !c.busy);
+    assert (c.music.tracks.length == 2 && c.music.index () == 0 && !c.music.shuffle);
+    assert (c.music.tracks[0].entry.id != c.music.tracks[1].entry.id);
+    assert (c.video.tracks.length == 1 && c.video.seconds == 37 && queue_toasts == 0);
+    string selected = c.music.current;
+    yield library.run ((r) => {
+        var snapshot = r.state.queue ("music");
+        assert (snapshot.entries.length == 2 && snapshot.current_entry == selected);
+        assert (r.activity.resume_at (c.video.tracks[0].entry.media_id, "video") == 37);
+    });
+    loads = player.loads;
+    // A failed second item rolls back the whole replacement and preserves audio.
+    var invalid = new MediaItem ("invalid", "song", "Invalid canonical identity");
+    yield c.play_collection ({second, invalid}, "music");
+    assert (c.music.current == selected && c.music.tracks.length == 2);
+    assert (c.loaded && !player.stopped && player.loads == loads && !c.busy);
+    yield library.run ((r) => {
+        assert (r.state.queue ("music").current_entry == selected);
+        // The earlier successful insert in the rejected batch was rolled back.
+        assert (r.catalog.save_media (second.id, second.kind, second.title).revision == 1);
+    });
+    yield c.play_collection ({unavailable}, "music");
+    assert (c.music.current == selected && player.loads == loads);
+    // Rejected replacement must leave failure handling connected to the old item.
+    player.seconds = 24;
+    player.failed ();
+    while (c.busy) { Timeout.add (1, () => { exercise_collections.callback (); return Source.REMOVE; }); yield; }
+    assert (c.loaded && player.loads == loads + 1 && c.music.current == selected && player.seconds == 24);
+    yield c.play_collection ({song, second}, "music", true);
+    assert (c.music.shuffle && c.music.tracks.length == 2 && c.music.index () >= 0);
+    int other = c.music.next ();
+    assert (other >= 0 && other != c.music.index ());
+    // Resolution errors retain the accepted replacement for Retry.
+    provider.fail = true;
+    var failed_album = new MediaItem ("MPREretry", "album", "Retry album");
+    yield c.play_collection ({second}, "music", false, failed_album);
+    assert (!c.loaded && !c.busy && c.music.tracks.length == 1 && c.current_item.id == second.id);
+    yield library.run ((r) => { assert (r.activity.recent_collections ("music").length == 1); });
+    provider.fail = false;
+    yield c.retry ();
+    assert (c.loaded);
+    yield library.run ((r) => { assert (r.activity.recent_collections ("music")[0].identity == failed_album.id); });
+    provider.fail = true;
+    yield c.play_collection ({second}, "music", false, new MediaItem ("MPREabandoned", "album", "Abandoned collection"));
+    provider.fail = false;
+    yield c.add (second, "music", true);
+    // A separate selection of the same song is not a retry of the failed collection.
+    yield library.run ((r) => { assert (r.activity.recent_collections ("music").length == 2); });
+    // Queue edits are gated during collection extraction; shutdown drains it.
+    provider.slow = true;
+    bool finished = false;
+    c.play_collection.begin ({song, second}, "music", false, null, (source, result) => {
+        c.play_collection.end (result); finished = true;
+    });
+    while (!provider.resolving) {
+        Timeout.add (1, () => { exercise_collections.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (c.busy);
+    yield c.add (previous, "music");
+    assert (c.music.tracks.length == 2);
+    yield c.close ();
+    assert (finished && provider.cancelled && player.closed && !c.busy);
+    yield library.close ();
+    FileUtils.unlink (path); FileUtils.unlink (path + "-wal"); FileUtils.unlink (path + "-shm");
+    DirUtils.remove (directory);
+}
+
+private async void exercise_enqueue_collections () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-enqueue-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var backend = new FakePlayer (); var provider = new FakeProvider ();
+    var c = new PlaybackCoordinator (library, provider, backend);
+    yield c.restore (); yield c.configure_music_preload (0);
+    var first = new MediaItem ("aaaaaaaaaaa", "song", "Current song");
+    var song = new MediaItem ("bbbbbbbbbbb", "song", "Album song");
+    var other = new MediaItem ("ccccccccccc", "song", "Existing manual choice");
+    var suggestion = new MediaItem ("ddddddddddd", "song", "Suggested song");
+    yield c.play_collection ({first, other, song, suggestion}, "music");
+    c.music.tracks[2].suggested = c.music.tracks[3].suggested = true;
+    backend.seconds = 37;
+    string selected = c.music.current;
+    int loads = backend.loads;
+    var unavailable = new MediaItem ("eeeeeeeeeee", "song", "Unavailable"); unavailable.unavailable = true;
+    yield c.add_collection ({song, unavailable, new MediaItem ("UCfixture", "artist", "Artist"), song}, "music");
+    assert (c.music.tracks.length == 5 && c.music.current == selected);
+    assert (c.music.tracks[0].item == first && c.music.tracks[1].item == other);
+    assert (c.music.tracks[2].item == song && c.music.tracks[3].item == song && c.music.tracks[4].item == suggestion);
+    assert (!c.music.tracks[2].suggested && !c.music.tracks[3].suggested && c.music.tracks[4].suggested);
+    assert (c.music.tracks[2].entry.id != c.music.tracks[3].entry.id);
+    assert (backend.loads == loads && backend.seconds == 37 && c.loaded);
+    string first_occurrence = c.music.tracks[2].entry.id;
+    string second_occurrence = c.music.tracks[3].entry.id;
+    // A failure after one valid insert must roll back the entire album, retaining queue and playback.
+    var pending = new MediaItem ("fffffffffff", "song", "Rolled back song");
+    yield c.add_collection ({pending, new MediaItem ("invalid", "song", "Invalid identity")}, "music");
+    assert (c.music.tracks.length == 5 && c.music.current == selected && backend.loads == loads && backend.seconds == 37);
+    yield library.run ((r) => {
+        assert (r.catalog.find_media (pending.id) == null);
+        var saved = r.state.queue ("music");
+        assert (saved.entries.length == 5 && saved.current_entry == selected);
+        assert (saved.entries[2].id == first_occurrence && saved.entries[3].id == second_occurrence);
+    });
+    yield c.close (); yield library.close ();
+    library = yield Storage.Library.open (path);
+    backend = new FakePlayer (); c = new PlaybackCoordinator (library, provider, backend);
+    yield c.restore ();
+    assert (c.music.tracks.length == 5 && c.music.current == selected && c.music.seconds == 37 && backend.loads == 0);
+    assert (c.music.tracks[2].entry.id == first_occurrence && c.music.tracks[3].entry.id == second_occurrence);
+    yield c.close (); yield library.close ();
+    foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
+    DirUtils.remove (directory);
+}
+
+private async void exercise_direct_links () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-direct-links-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new FakePlayer ();
+    var provider = new LinkMetadataProvider ();
+    var c = new PlaybackCoordinator (library, provider, player);
+    yield c.restore ();
+    yield c.add (new MediaItem ("aaaaaaaaaaa", "video", "YouTube video"), "video", true, 32);
+    assert (c.loaded && player.seconds == 32 && c.current_item.title == "Resolved public title");
+    assert (player.loaded_title == "Resolved public title");
+    assert (c.current_item.description == "Public video description\nWith a second line.");
+    assert (provider.last_height == 1080);
+    c.set_paused (true);
+    yield c.configure_video_quality (720);
+    assert (c.loaded && player.seconds == 32 && player.paused && provider.last_height == 720);
+    assert (c.video_height == 720);
+    yield library.run ((r) => { assert (r.state.setting ("playback_height") == "720"); });
+    yield c.configure_video_quality (0);
+    assert (c.loaded && player.seconds == 32 && player.paused && provider.last_height == 0);
+    c.set_paused (false);
+    assert (c.current_item.byline == "Resolved creator" && c.current_item.artwork_uri != null);
+    yield library.run ((r) => {
+        var saved = r.catalog.get_media (r.state.queue ("video").entries[0].media_id);
+        assert (saved.title == "Resolved public title" && saved.artwork_uri != null);
+    });
+    player.seconds = 84;
+    yield c.checkpoint (true);
+    yield c.select ("video", 0);
+    assert (player.seconds == 84);
+    // Explicit zero is distinct from a link without a timestamp.
+    yield c.add (new MediaItem ("aaaaaaaaaaa", "video", "YouTube video"), "video", true, 0);
+    assert (c.loaded && player.seconds == 0);
+    yield c.add (new MediaItem ("bbbbbbbbbbb", "song", "YouTube Music track"), "music", true, 9);
+    assert (provider.last_operation == "resolve_music" && c.current_item.kind == "song" && player.seconds == 9);
+    assert (c.current_item.title == "Resolved public title" && player.loaded_title == "Resolved public title");
+    assert (c.current_item.byline == "Resolved creator"); // Extraction fills unknown credits.
+    var parser = new Json.Parser ();
+    parser.load_from_data ("""
+        {"id":"ddddddddddd","kind":"song","title":"Known credits","is_live":false,
+         "creators":[{"id":null,"name":"Unlinked artist"},{"id":"UCcollaborator","name":"Collaborator"},{"id":null,"name":"Guest"}]}
+        """);
+    var known_song = new MediaItem.from_json (parser.get_root ().get_object ());
+    yield c.add (known_song, "music", true);
+    assert (c.current_item.title == "Known credits" && player.loaded_title == "Known credits");
+    assert (c.current_item.byline == "Unlinked artist, Collaborator, Guest");
+    assert (c.current_item.creators.length == 1 && c.current_item.creators[0].id == "UCcollaborator");
+    yield c.retry ();
+    assert (c.current_item.title == "Known credits" && player.loaded_title == "Known credits");
+    var title_only = new MediaItem ("eeeeeeeeeee", "song", "Song without artist credits");
+    yield c.add (title_only, "music", true);
+    assert (c.current_item.title == "Song without artist credits" && player.loaded_title == title_only.title);
+    var known_video = new MediaItem ("ggggggggggg", "video", "Known collaborators");
+    known_video.byline = "Uploader and Guest";
+    known_video.creators = {new MediaItem ("UCuploader", "channel", "Uploader"), new MediaItem ("UCguest", "channel", "Guest")};
+    yield c.add (known_video, "video", true);
+    assert (c.current_item.byline == "Uploader and Guest" && c.current_item.creators.length == 2);
+    provider.live_media = true;
+    yield c.add (new MediaItem ("ccccccccccc", "video", "YouTube live"), "video", true, 32);
+    assert (c.current_item.live && player.seconds == 0 && c.video.seconds == 0);
+    yield c.close (); yield library.close ();
+    library = yield Storage.Library.open (path);
+    c = new PlaybackCoordinator (library, new FakeProvider (), new FakePlayer ());
+    yield c.restore ();
+    assert (c.video.tracks[0].item.title == "Resolved public title" && c.video.tracks[0].item.byline == "Resolved creator");
+    assert (c.music.tracks[0].item.kind == "song");
+    assert (c.music.tracks[0].item.title == "Resolved public title");
+    assert (c.music.tracks[1].item.title == "Known credits");
+    assert (c.music.tracks[2].item.title == "Song without artist credits");
+    assert (c.music.tracks[1].item.byline == "Unlinked artist, Collaborator, Guest");
+    assert (c.music.tracks[1].item.creators.length == 1 && c.music.tracks[1].item.creators[0].id == "UCcollaborator");
+    yield c.close (); yield library.close ();
+    FileUtils.unlink (path); FileUtils.unlink (path + "-wal"); FileUtils.unlink (path + "-shm"); DirUtils.remove (directory);
+}
+
+private async void exercise_paused_recording () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-paused-playback-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new FakePlayer ();
+    var coordinator = new PlaybackCoordinator (library, new FakeProvider (), player);
+    yield coordinator.restore (); yield coordinator.configure_music_preload (0);
+    var saved = new MediaItem ("aaaaaaaaaaa", "video", "Saved video"); saved.duration = 120;
+    var fresh = new MediaItem ("bbbbbbbbbbb", "video", "Paused video"); fresh.duration = 120;
+    var song = new MediaItem ("ccccccccccc", "song", "Paused song"); song.duration = 120;
+    yield coordinator.add (saved, "video", true);
+    player.seconds = 32; yield coordinator.checkpoint (true);
+    yield library.run ((r) => { r.state.set_setting ("history_paused", "true"); });
+    player.seconds = 90; yield coordinator.checkpoint (true);
+    assert (coordinator.video.seconds == 90);
+    yield library.run ((r) => {
+        assert (r.activity.resume_at (r.catalog.find_media (saved.id).id, "video") == 32);
+        assert (r.state.queue ("video").seconds == 32);
+    });
+    yield coordinator.add (fresh, "video", true);
+    player.seconds = 64; yield coordinator.checkpoint (true);
+    yield coordinator.add (song, "music", true);
+    player.seconds = 45; yield coordinator.checkpoint (true);
+    yield coordinator.close (); yield library.close ();
+    library = yield Storage.Library.open (path);
+    yield library.run ((r) => {
+        assert (r.activity.history_paused ());
+        assert (r.activity.resume_at (r.catalog.find_media (saved.id).id, "video") == 32);
+        assert (r.activity.history ("video").length == 1 && r.activity.history ("music").length == 0);
+        assert (r.activity.position (r.catalog.find_media (fresh.id).id, "video") == null);
+        assert (r.activity.position (r.catalog.find_media (song.id).id, "music") == null);
+        assert (r.state.queue ("video").seconds == 0 && r.state.queue ("music").seconds == 0);
+        r.state.set_setting ("history_paused", "false");
+    });
+    player = new FakePlayer ();
+    coordinator = new PlaybackCoordinator (library, new FakeProvider (), player);
+    yield coordinator.restore (); yield coordinator.configure_music_preload (0);
+    yield coordinator.select ("music", 0);
+    player.seconds = 10; yield coordinator.checkpoint (true);
+    yield library.run ((r) => {
+        assert (r.activity.history ("music").length == 1);
+        assert (r.activity.resume_at (r.catalog.find_media (song.id).id, "music") == 10);
+        assert (r.state.queue ("music").seconds == 10);
+    });
+    yield coordinator.close (); yield library.close ();
+    FileUtils.unlink (path); FileUtils.unlink (path + "-wal"); FileUtils.unlink (path + "-shm"); DirUtils.remove (directory);
+}
+
+private async void exercise_watch_edits () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-watch-edits-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new FakePlayer ();
+    var c = new PlaybackCoordinator (library, new FakeProvider (), player);
+    yield c.restore ();
+    int routine_toasts = 0;
+    c.message.connect ((text) => {
+        if (text == "Playing" || text == "Opening media…" || text == "Finding a suggestion…") routine_toasts++;
+    });
+    var video = new MediaItem ("aaaaaaaaaaa", "video", "Fixture"); video.duration = 120;
+    yield c.add (video, "video", true);
+    player.seconds = 30; yield c.checkpoint (true);
+    // Video and Music can share a canonical item without sharing watch state.
+    yield library.run ((r) => { r.catalog.save_media (video.id, "song", "Music fixture", 120); });
+    var sparse = new MediaItem (video.id, "video", "Fixture");
+    yield c.edit_watch_state (sparse, "video", "watched");
+    player.seconds = 50; yield c.checkpoint (true);
+    yield library.run ((r) => {
+        var state = r.activity.watch_state (video.id, "video");
+        assert (state.completed && state.duration == 120 && state.seconds == 120);
+        assert (!r.activity.watch_state (video.id, "music").watched);
+        assert (r.state.queue ("video").seconds == 0);
+    });
+    yield c.edit_watch_state (video, "video", "unwatched");
+    yield c.checkpoint (true);
+    yield library.run ((r) => { assert (!r.activity.watch_state (video.id, "video").watched); });
+    yield c.select ("video", 0);
+    assert (player.seconds == 0);
+    player.seconds = 70; yield c.checkpoint (true);
+    yield c.edit_watch_state (video, "video", "reset");
+    assert (player.seconds == 0);
+    yield library.run ((r) => { assert (r.activity.watch_state (video.id, "video").seconds == 0); });
+    player.seconds = 20; yield c.checkpoint (true);
+    yield c.clear_history ();
+    yield c.checkpoint (true);
+    yield library.run ((r) => {
+        assert (r.activity.history ("video").length == 0 && r.activity.history ("music").length == 0);
+        assert (!r.activity.watch_state (video.id, "video").watched);
+        assert (r.state.queue ("video").seconds == 0);
+    });
+    assert (routine_toasts == 0);
+    yield c.close (); yield library.close ();
+    library = yield Storage.Library.open (path);
+    yield library.run ((r) => { assert (!r.activity.watch_state (video.id, "video").watched); });
+    yield library.close ();
+    FileUtils.unlink (path); FileUtils.unlink (path + "-wal"); FileUtils.unlink (path + "-shm"); DirUtils.remove (directory);
+}
+
+private async void exercise_music_fallback () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-music-fallback-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var provider = new FakeProvider ();
+    var player = new FakePlayer (); player.failing_loads = 1;
+    var coordinator = new PlaybackCoordinator (library, provider, player);
+    yield coordinator.restore ();
+    yield coordinator.add (new MediaItem ("aaaaaaaaaaa", "song", "Fixture song"), "music", true);
+    for (int i = 0; i < 100 && (coordinator.busy || !coordinator.loaded); i++) {
+        Timeout.add (5, () => { exercise_music_fallback.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (coordinator.loaded && player.loads == 2 && provider.last_direct_audio);
+    yield coordinator.select ("music", 0);
+    assert (coordinator.loaded && !provider.last_direct_audio);
+    yield coordinator.close (); yield library.close ();
+    foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
+    DirUtils.remove (directory);
+}
+
+private async void exercise_memory () throws Error {
+    foreach (bool remember in new bool[] {false, true}) foreach (bool queues in new bool[] {false, true}) {
+        string directory = DirUtils.make_tmp ("anthology-memory-XXXXXX");
+        string path = Path.build_filename (directory, "library.sqlite3");
+        var library = yield Storage.Library.open (path);
+        var player = new FakePlayer ();
+        var coordinator = new PlaybackCoordinator (library, new FakeProvider (), player);
+        yield coordinator.restore ();
+        assert (coordinator.remember_playback && coordinator.remember_queue);
+        yield coordinator.add (new MediaItem ("aaaaaaaaaaa", "video", "First video"), "video");
+        yield coordinator.add (new MediaItem ("bbbbbbbbbbb", "video", "Second video"), "video");
+        yield coordinator.select ("video", 1); player.seconds = 17;
+        yield coordinator.add (new MediaItem ("ccccccccccc", "song", "First song"), "music");
+        yield coordinator.add (new MediaItem ("ddddddddddd", "song", "Second song"), "music");
+        yield coordinator.select ("music", 1); player.seconds = 23;
+        yield coordinator.configure_memory (remember, queues);
+        assert (coordinator.video.tracks.length == 2 && coordinator.music.tracks.length == 2 && coordinator.loaded);
+        yield coordinator.checkpoint (true);
+        yield coordinator.close (); yield library.close ();
+        library = yield Storage.Library.open (path);
+        player = new FakePlayer ();
+        coordinator = new PlaybackCoordinator (library, new FakeProvider (), player);
+        yield coordinator.restore ();
+        int count = queues ? 2 : remember ? 1 : 0;
+        assert (coordinator.video.tracks.length == count && coordinator.music.tracks.length == count);
+        assert (coordinator.remember_playback == remember && coordinator.remember_queue == queues);
+        assert (player.loads == 0);
+        if (remember) {
+            assert (coordinator.mode == "music" && coordinator.current_item.id == "ddddddddddd");
+            assert (coordinator.music.seconds == 23 && coordinator.video.seconds == 17);
+        } else assert (coordinator.video.current == null && coordinator.music.current == null);
+        yield coordinator.close (); yield library.close ();
+        foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
+        DirUtils.remove (directory);
+    }
+}
+
+private async void exercise_history_counts () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-play-counts-XXXXXX");
+    string path = Path.build_filename (directory, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new FakePlayer ();
+    var c = new PlaybackCoordinator (library, new FakeProvider (), player);
+    yield c.restore (); yield c.configure_music_preload (0);
+    yield c.add (new MediaItem ("aaaaaaaaaaa", "song", "Repeated song"), "music", true);
+    yield library.run ((r) => { assert (r.activity.history ("music")[0].plays == 1); });
+    yield c.retry ();
+    player.failed ();
+    while (c.busy) { Timeout.add (1, () => { exercise_history_counts.callback (); return Source.REMOVE; }); yield; }
+    player.loaded (); // A duplicate backend notification is not a new play.
+    yield library.run ((r) => { assert (r.activity.history ("music")[0].plays == 1); });
+    yield c.select ("music", 0, true);
+    yield c.options ("music", false, "one");
+    yield c.advance (true);
+    yield library.run ((r) => {
+        var history = r.activity.history ("music");
+        assert (history.length == 1 && history[0].plays == 3);
+    });
+    yield c.add (new MediaItem ("bbbbbbbbbbb", "song", "Other song"), "music", true);
+    yield c.select ("music", 0, true);
+    yield library.run ((r) => {
+        var history = r.activity.history ("music");
+        assert (history.length == 2 && history[0].plays == 4 && history[1].plays == 1);
+        assert (r.catalog.get_media (history[0].media_id).service_id == "aaaaaaaaaaa");
+    });
+    yield c.close (); yield library.close ();
+    FileUtils.unlink (path); FileUtils.unlink (path + "-wal"); FileUtils.unlink (path + "-shm"); DirUtils.remove (directory);
+}
+
+private async void exercise_switch_after_cache_clear () throws Error {
+    foreach (bool recreate in new bool[] {false, true}) {
+        string directory = DirUtils.make_tmp ("anthology-switch-cache-XXXXXX");
+        string path = Path.build_filename (directory, "library.sqlite3");
+        var library = yield Storage.Library.open (path);
+        var player = new FakePlayer ();
+        var coordinator = new PlaybackCoordinator (library, new FakeProvider (), player);
+        yield coordinator.restore ();
+        yield coordinator.configure_music_preload (0);
+        yield coordinator.configure_memory (false, false);
+        yield library.run ((r) => { r.state.set_setting ("playback_history_paused", "true"); });
+        var song = new MediaItem ("aaaaaaaaaaa", "song", "Transient fixture song");
+        var next = new MediaItem ("ccccccccccc", "song", "Other transient song");
+        yield coordinator.add (song, "music", true);
+        yield coordinator.add (next, "music");
+        yield coordinator.add (song, "music");
+        assert (coordinator.loaded && coordinator.mode == "music");
+        string[] occurrences = {};
+        foreach (var track in coordinator.music.tracks) occurrences += track.entry.id;
+        string previous_media = coordinator.music.tracks[0].entry.media_id;
+        yield library.run ((r) => {
+            r.state.clear_cache ();
+            assert (r.catalog.find_media (song.id) == null && r.catalog.find_media (next.id) == null);
+        });
+        // A paused checkpoint must not recreate cleared metadata or history.
+        player.seconds = 27;
+        yield coordinator.checkpoint (true);
+        yield library.run ((r) => {
+            assert (r.catalog.find_media (song.id) == null);
+            assert (r.activity.history ("music").length == 0);
+            r.state.set_setting ("playback_history_paused", "false");
+            // Browsing another section can recreate the same canonical item
+            // under a new storage UUID before the old queue checkpoints.
+            if (recreate) r.catalog.save_media (song.id, "video", "Re-created fixture video", 120);
+        });
+        string? message = null;
+        coordinator.message.connect ((text) => { message = text; });
+        if (recreate) yield coordinator.checkpoint (true);
+        yield coordinator.add (new MediaItem ("bbbbbbbbbbb", "video", "Switch fixture video"), "video", true);
+        assert (coordinator.loaded && coordinator.mode == "video" && message == null);
+        assert (coordinator.music.current == occurrences[0]);
+        yield library.run ((r) => {
+            var restored = r.catalog.find_media (song.id);
+            assert (restored != null && restored.id != previous_media);
+            assert (LibraryService.load_item (r, restored, "music").kind == "song");
+            if (recreate) assert (LibraryService.load_item (r, restored, "video").kind == "video");
+            assert (r.activity.position (restored.id, "music").seconds == 27);
+            assert (r.state.queue ("music").entries.length == 0);
+        });
+        // A different stale queue item can still be selected, then all queued
+        // occurrences can be persisted without changing their identities.
+        yield coordinator.select ("music", 1);
+        assert (coordinator.loaded && coordinator.mode == "music" && player.seconds == 0);
+        yield coordinator.configure_memory (true, true);
+        yield library.run ((r) => {
+            var saved = r.state.queue ("music");
+            assert (saved.entries.length == occurrences.length);
+            for (int i = 0; i < saved.entries.length; i++) assert (saved.entries[i].id == occurrences[i]);
+            assert (saved.entries[0].media_id == saved.entries[2].media_id);
+            assert (saved.current_entry == occurrences[1]);
+        });
+        yield coordinator.select ("music", 0);
+        assert (coordinator.loaded && coordinator.mode == "music" && player.seconds == 27 && message == null);
+        yield coordinator.close (); yield library.close ();
+        foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
+        DirUtils.remove (directory);
+    }
+}
+
+private async void exercise_checkpoint_after_queue_clear () throws Error {
+    foreach (bool remember in new bool[] {false, true}) {
+        string directory = DirUtils.make_tmp ("anthology-checkpoint-queue-XXXXXX");
+        string path = Path.build_filename (directory, "library.sqlite3");
+        var library = yield Storage.Library.open (path);
+        var player = new FakePlayer ();
+        var coordinator = new PlaybackCoordinator (library, new FakeProvider (), player);
+        yield coordinator.restore (); yield coordinator.configure_music_preload (0);
+        yield coordinator.configure_memory (remember, true);
+        yield library.run ((r) => { r.state.set_setting ("playback_history_paused", "true"); });
+        var song = new MediaItem ("aaaaaaaaaaa", "song", "Remembered fixture song");
+        yield coordinator.add (song, "music", true);
+        yield coordinator.add (new MediaItem ("ccccccccccc", "song", "Remembered next song"), "music");
+        string[] occurrences = {};
+        foreach (var track in coordinator.music.tracks) occurrences += track.entry.id;
+        // An external queue reset can remove the persisted references while
+        // this process still has an active, detached playback queue.
+        yield library.run ((r) => {
+            r.state.save_queue ("music", new Storage.QueueSnapshot ());
+            r.state.clear_cache ();
+            assert (r.catalog.find_media (song.id) == null);
+            r.state.set_setting ("playback_history_paused", "false");
+        });
+        player.seconds = 39;
+        yield coordinator.checkpoint (true);
+        yield library.run ((r) => {
+            var saved = r.state.queue ("music");
+            assert (saved.entries.length == occurrences.length);
+            for (int i = 0; i < saved.entries.length; i++) assert (saved.entries[i].id == occurrences[i]);
+            assert (saved.current_entry == (remember ? occurrences[0] : null));
+            assert (saved.seconds == (remember ? 39 : 0));
+            assert (r.activity.position (saved.entries[0].media_id, "music").seconds == 39);
+        });
+        yield coordinator.add (new MediaItem ("bbbbbbbbbbb", "video", "Remembered switch video"), "video", true);
+        assert (coordinator.loaded && coordinator.mode == "video");
+        yield coordinator.select ("music", 0);
+        assert (coordinator.loaded && coordinator.mode == "music" && player.seconds == 39);
+        yield coordinator.close (); yield library.close ();
+        foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
+        DirUtils.remove (directory);
+    }
+}
+
+int main (string[] args) {
+    Test.init (ref args);
+    Test.add_func ("/playback/checkpoint-after-external-queue-clear", () => {
+        var loop = new MainLoop ();
+        exercise_checkpoint_after_queue_clear.begin ((source, result) => {
+            try { exercise_checkpoint_after_queue_clear.end (result); } catch (Error e) { error ("Cleared queue checkpoint fixture failed: %s", e.message); }
+            loop.quit ();
+        }); loop.run ();
+    });
+    Test.add_func ("/playback/switch-after-cache-clear", () => {
+        var loop = new MainLoop ();
+        exercise_switch_after_cache_clear.begin ((source, result) => {
+            try { exercise_switch_after_cache_clear.end (result); } catch (Error e) { error ("Cache-clear switch fixture failed: %s", e.message); }
+            loop.quit ();
+        }); loop.run ();
+    });
+    Test.add_func ("/playback/section-specific-media-kinds", () => {
+        var loop = new MainLoop ();
+        exercise_media_contexts.begin ((source, result) => {
+            try { exercise_media_contexts.end (result); } catch (Error e) { error ("Media context fixture failed: %s", e.message); }
+            loop.quit ();
+        }); loop.run ();
+    });
+    Test.add_func ("/playback/history-counts", () => {
+        var loop = new MainLoop ();
+        exercise_history_counts.begin ((o, result) => {
+            try { exercise_history_counts.end (result); } catch (Error e) { error ("Play count fixture failed: %s", e.message); }
+            loop.quit ();
+        }); loop.run ();
+    });
+    Test.add_func ("/playback/coordinator", () => {
+        var loop = new MainLoop ();
+        exercise.begin ((o, result) => {
+            try { exercise.end (result); } catch (Error e) { error ("Coordinator test failed: %s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
+    Test.add_func ("/playback/collections", () => {
+        var loop = new MainLoop ();
+        exercise_collections.begin ((source, result) => {
+            try { exercise_collections.end (result); } catch (Error e) { error ("Collection test failed: %s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
+    Test.add_func ("/playback/enqueue-collections", () => {
+        var loop = new MainLoop ();
+        exercise_enqueue_collections.begin ((source, result) => {
+            try { exercise_enqueue_collections.end (result); } catch (Error e) { error ("Enqueue collection test failed: %s", e.message); }
+            loop.quit ();
+        }); loop.run ();
+    });
+    Test.add_func ("/playback/direct-links", () => {
+        var loop = new MainLoop ();
+        exercise_direct_links.begin ((source, result) => {
+            try { exercise_direct_links.end (result); } catch (Error e) { error ("Direct link test failed: %s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
+    Test.add_func ("/playback/watch-edits", () => {
+        var loop = new MainLoop ();
+        exercise_watch_edits.begin ((source, result) => {
+            try { exercise_watch_edits.end (result); } catch (Error e) { error ("Watch state test failed: %s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
+    Test.add_func ("/playback/paused-history-and-positions", () => {
+        var loop = new MainLoop ();
+        exercise_paused_recording.begin ((source, result) => {
+            try { exercise_paused_recording.end (result); } catch (Error e) { error ("Paused playback fixture failed: %s", e.message); }
+            loop.quit ();
+        }); loop.run ();
+    });
+    Test.add_func ("/playback/music-fallback", () => {
+        var loop = new MainLoop ();
+        exercise_music_fallback.begin ((source, result) => {
+            try { exercise_music_fallback.end (result); } catch (Error e) { error ("Music fallback failed: %s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
+    Test.add_func ("/playback/memory-preferences", () => {
+        var loop = new MainLoop ();
+        exercise_memory.begin ((source, result) => {
+            try { exercise_memory.end (result); } catch (Error e) { error ("Memory preferences failed: %s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
+    return Test.run ();
+}

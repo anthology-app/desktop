@@ -1,0 +1,68 @@
+pkgname=anthology
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Local-state YouTube and YouTube Music client'
+arch=('x86_64')
+url='https://github.com/anthology-app/desktop'
+license=('GPL-3.0-only' 'MIT' 'Apache-2.0' 'BSD-3-Clause' 'MPL-2.0')
+depends=('glib2' 'json-glib' 'sqlite' 'gtk4>=4.12' 'libadwaita>=1.5' 'libsoup3' 'gnutls' 'libsecret' 'qrencode'
+         'mpv>=0.41' 'libepoxy' 'python>=3.14' 'python<3.15'
+         'deno>=2.9.8' 'deno<3' 'ffmpeg' 'python-mutagen' 'gnupg')
+makedepends=('vala' 'meson' 'ninja' 'pkgconf' 'gcc' 'gettext' 'desktop-file-utils' 'python-pip' 'dbus')
+options=('!debug')
+source=("anthology-$pkgver.tar.gz"
+        'protobuf-LICENSE-2.16.0::https://raw.githubusercontent.com/bufbuild/protobuf-es/v2.16.0/LICENSE'
+        'protobuf-varint-2.16.0.ts::https://raw.githubusercontent.com/bufbuild/protobuf-es/v2.16.0/packages/protobuf/src/wire/varint.ts'
+        @WHEEL_SOURCES@)
+sha256sums=('@SOURCE_SHA256@'
+            'c04b4216f1cd4c5a4f7fb2f2a1b0ae70d847e9e0cac7c9dee9bf8cc03177c449'
+            '794a4cffb99eb15483efa73ee038e493d28bea3d247c0be9f13740c546b0c259'
+            @WHEEL_HASHES@)
+noextract=(@WHEEL_FILES@)
+
+build() {
+    cd "anthology-$pkgver"
+    deno install --frozen --entrypoint helpers/video/main.js
+    deno bundle --frozen --no-remote --node-modules-dir=manual --keep-names \
+        --output video.js helpers/video/main.js
+    python -m pip install --isolated --no-index --no-deps --no-compile \
+        --target .package-python "$srcdir"/*.whl
+    export PYTHONPATH="$PWD/.package-python"
+    meson setup build --prefix=/usr --libexecdir=lib -Dinstalled_helpers=true \
+        -Dplayback_experiment=false -Dlive_probes=false -Dui_tests=false --buildtype=release
+    meson compile -C build
+}
+
+check() {
+    cd "anthology-$pkgver"
+    export PYTHONPATH="$PWD/.package-python"
+    meson test -C build --print-errorlogs
+    install -Dm755 packaging/anthology-video .package-helpers/anthology-video
+    install -Dm644 video.js .package-helpers/video.js
+    python packaging/check-installed.py --video "$PWD/.package-helpers/anthology-video"
+}
+
+package() {
+    cd "anthology-$pkgver"
+    DESTDIR="$pkgdir" meson install -C build --no-rebuild
+    install -Dm755 packaging/anthology-video "$pkgdir/usr/lib/anthology/anthology-video"
+    install -Dm644 video.js "$pkgdir/usr/lib/anthology/video.js"
+    install -Dm755 packaging/anthology-music "$pkgdir/usr/lib/anthology/anthology-music"
+    install -d "$pkgdir/usr/lib/anthology/music" "$pkgdir/usr/lib/anthology/python"
+    install -m644 helpers/music/*.py helpers/music/yt-dlp-nightly.json helpers/music/yt-dlp-signing-key.gpg \
+        "$pkgdir/usr/lib/anthology/music/"
+    cp -a --no-preserve=ownership .package-python/. "$pkgdir/usr/lib/anthology/python/"
+    rm -rf "$pkgdir/usr/lib/anthology/python/bin"
+    find "$pkgdir/usr/lib/anthology/python" -name direct_url.json -delete
+    find "$pkgdir/usr/lib/anthology/python" -name __pycache__ -type d -prune -exec rm -rf '{}' +
+    # Keep notices for every bundled npm package.
+    while IFS= read -r -d '' notice; do
+        install -Dm644 "$notice" "$pkgdir/usr/share/licenses/anthology/npm/$notice"
+    done < <(find node_modules/.deno -type f -iname 'license*' -print0)
+    # Protobuf's npm archive omits these standalone notices.
+    install -Dm644 "$srcdir/protobuf-LICENSE-2.16.0" "$pkgdir/usr/share/licenses/anthology/protobuf/LICENSE"
+    install -Dm644 "$srcdir/protobuf-varint-2.16.0.ts" "$pkgdir/usr/share/licenses/anthology/protobuf/varint.ts"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/anthology/README.md"
+    install -d "$pkgdir/usr/share/doc/anthology/docs"
+    cp -a --no-preserve=ownership docs/. "$pkgdir/usr/share/doc/anthology/docs/"
+}

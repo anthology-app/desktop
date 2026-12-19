@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/com/vysp3r/Anthology">
+    <file>style.css</file>
+    <file alias="icons/scalable/actions/radio-waves-symbolic.svg">icons/hicolor/scalable/actions/radio-waves-symbolic.svg</file>
+    <file alias="icons/scalable/actions/speedometer-symbolic.svg">icons/hicolor/scalable/actions/speedometer-symbolic.svg</file>
+    <file alias="icons/scalable/actions/view-theater-symbolic.svg">icons/hicolor/scalable/actions/view-theater-symbolic.svg</file>
+    <file alias="icons/scalable/actions/thumbs-up-symbolic.svg">icons/hicolor/scalable/actions/thumbs-up-symbolic.svg</file>
+    <file alias="icons/scalable/actions/thumbs-down-symbolic.svg">icons/hicolor/scalable/actions/thumbs-down-symbolic.svg</file>
+    <file alias="tray.png">icons/hicolor/32x32/apps/com.vysp3r.Anthology.png</file>
+    <file>shortcuts.ui</file>
+    <file alias="icons/scalable/apps/com.vysp3r.Anthology.svg">icons/hicolor/scalable/apps/com.vysp3r.Anthology.svg</file>
+    <file alias="icons/symbolic/apps/com.vysp3r.Anthology-symbolic.svg">icons/hicolor/symbolic/apps/com.vysp3r.Anthology-symbolic.svg</file>
+  </gresource>
+</gresources>

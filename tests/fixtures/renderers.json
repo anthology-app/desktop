@@ -1,0 +1,6 @@
+[
+  {"videoRenderer":{"videoId":"aaaaaaaaaaa","title":{"simpleText":"Brief regular fixture"},"lengthText":{"simpleText":"0:12"},"navigationEndpoint":{"watchEndpoint":{"videoId":"aaaaaaaaaaa"},"commandMetadata":{"webCommandMetadata":{"url":"/watch?v=aaaaaaaaaaa"}}}}},
+  {"reelItemRenderer":{"videoId":"bbbbbbbbbbb","headline":{"simpleText":"Fixture Short"},"navigationEndpoint":{"reelWatchEndpoint":{"videoId":"bbbbbbbbbbb"}}}},
+  {"videoRenderer":{"videoId":"ccccccccccc","title":{"simpleText":"Fixture Short endpoint"},"navigationEndpoint":{"reelWatchEndpoint":{"videoId":"ccccccccccc"}}}},
+  {"lockupViewModel":{"contentId":"ddddddddddd","contentType":"LOCKUP_CONTENT_TYPE_SHORT"}}
+]

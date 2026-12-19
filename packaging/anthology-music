@@ -1,0 +1,17 @@
+#!/usr/bin/python3 -I
+"""Load private music modules and enable Anthology's managed extractor."""
+import os
+from pathlib import Path
+import runpy
+import sys
+
+root = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+paths = [str(root / "music"), str(root / "python")]
+sys.path[:0] = paths
+os.environ.pop("PYTHONPATH", None)
+os.environ.pop("PYTHONHOME", None)
+os.environ["PYTHONNOUSERSITE"] = "1"
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+sys.argv.append("--managed-extractor")
+runpy.run_path(str(root / "music/main.py"), run_name="__main__")

@@ -1,0 +1,14 @@
+{
+  "schema_version": 9,
+  "protocol_version": 1,
+  "files": {
+    "schema-v8.sql": "ef5cac53cb76fdb5c2188adba53091f120131715fda88ab0cb9ecc33efa17f4c",
+    "sync-model.json": "8c9437f749d3be4ff58289a3c866b941edaf4eb8a38d8a3a198fca791df060be",
+    "sync-v1.sql": "8eba5f0355d1b624dd8dd93a0060935f3f682a160f305764c2b496164ca875f0",
+    "materialize-v1.sql": "882e2aab83bfa8a6d25eebc7bea36108765a0b59494d1ff5f9a4d500a2750e66",
+    "schema-v8.statements.json": "e6cb83f8d746d78f40e21b5ef7a4088d9e5593d60579053566fbe682ad7c8e7f",
+    "sync-v1.statements.json": "99e0e167ad9729919cc70347599b2f85965fdd079b10cf2ffec45798a892d3fe",
+    "materialize-v1.statements.json": "3920aeb81a6f2e920c478d678a7d4122c534a09ac36f2c5aa9081458e32c122f",
+    "protocol-v1-fixtures.json": "7a7280cb211769262808c819a0f679f0eab11a0266f08a9c69b8eca6ad0607df"
+  }
+}

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface domain="anthology">
+  <object class="GtkShortcutsWindow" id="shortcuts">
+    <property name="modal">true</property>
+    <child>
+      <object class="GtkShortcutsSection">
+        <property name="section-name">general</property>
+        <property name="title" translatable="yes">Anthology</property>
+        <child>
+          <object class="GtkShortcutsGroup">
+            <property name="title" translatable="yes">Navigation and Playback</property>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Help</property><property name="accelerator">F1</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Video</property><property name="accelerator">&lt;Control&gt;1</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Music</property><property name="accelerator">&lt;Control&gt;2</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Search</property><property name="accelerator">&lt;Control&gt;f</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Toggle Sidebar</property><property name="accelerator">F9</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Up Next</property><property name="accelerator">&lt;Control&gt;j</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Show Player</property><property name="accelerator">&lt;Control&gt;p</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Toggle Fullscreen</property><property name="accelerator">F11</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Leave Fullscreen</property><property name="accelerator">Escape</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Play or Pause</property><property name="accelerator">&lt;Control&gt;space</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Next</property><property name="accelerator">&lt;Control&gt;&lt;Alt&gt;Right</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Previous</property><property name="accelerator">&lt;Control&gt;&lt;Alt&gt;Left</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Back</property><property name="accelerator">&lt;Alt&gt;Left</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Context Menu</property><property name="accelerator">&lt;Shift&gt;F10 Menu</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Quit</property><property name="accelerator">&lt;Control&gt;q</property></object></child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsGroup">
+            <property name="title" translatable="yes">Video Playback</property>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Theater Mode</property><property name="accelerator">t</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Pause or Resume</property><property name="accelerator">space</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Seek Backward 5 Seconds</property><property name="accelerator">Left</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Seek Forward 5 Seconds</property><property name="accelerator">Right</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Mute or Unmute</property><property name="accelerator">m</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Toggle Fullscreen</property><property name="accelerator">f</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Seek Backward or Forward 10 Seconds</property><property name="shortcut-type">gesture</property><property name="subtitle" translatable="yes">Double-tap the left or right third of the video</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title" translatable="yes">Toggle Fullscreen</property><property name="shortcut-type">gesture</property><property name="subtitle" translatable="yes">Double-tap the center of the video</property></object></child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

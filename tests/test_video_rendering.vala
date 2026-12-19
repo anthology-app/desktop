@@ -1,0 +1,163 @@
+using Anthology;
+
+private async void delay (uint milliseconds = 150) {
+    Timeout.add (milliseconds, () => { delay.callback (); return Source.REMOVE; }); yield;
+}
+
+private async void wait_fullscreen (Gtk.Window window, bool fullscreen) {
+    for (int i = 0; i < 200 && window.fullscreened != fullscreen; i++) yield delay (10);
+    assert (window.fullscreened == fullscreen);
+}
+
+private void write_video (string path) throws Error {
+    var output = File.new_for_path (path).replace (null, false, FileCreateFlags.NONE);
+    size_t written;
+    output.write_all ("YUV4MPEG2 W64 H36 F25:1 Ip A1:1 C420jpeg\n".data, out written);
+    uint8[] frame = new uint8[64 * 36 * 3 / 2];
+    for (int i = 0; i < frame.length; i++)
+        frame[i] = i < 64 * 36 ? 150 : i < 64 * 36 * 5 / 4 ? 90 : 200;
+    for (int i = 0; i < 750; i++) {
+        output.write_all ("FRAME\n".data, out written);
+        output.write_all (frame, out written);
+    }
+    output.close ();
+}
+
+private void assert_video_visible (Gtk.Window window, Gtk.WidgetPaintable paintable, string stage) {
+    var view = paintable.widget;
+    assert (view.get_mapped () && view.get_width () > 0 && view.get_height () > 0);
+    var snapshot = new Gtk.Snapshot ();
+    paintable.snapshot (snapshot, view.get_width (), view.get_height ());
+    var node = snapshot.to_node ();
+    assert (node != null);
+    var texture = window.get_renderer ().render_texture (node, null);
+    int stride = texture.get_width () * 4;
+    uint8[] pixels = new uint8[stride * texture.get_height ()];
+    texture.download (pixels, stride);
+    int center = texture.get_height () / 2 * stride + texture.get_width () / 2 * 4;
+    Test.message ("%s: center pixel %u %u %u %u", stage,
+        pixels[center], pixels[center + 1], pixels[center + 2], pixels[center + 3]);
+    assert (pixels[center] + pixels[center + 1] + pixels[center + 2] > 200);
+    assert (pixels[center + 3] == 255);
+}
+
+private async void exercise () throws Error {
+    string directory = DirUtils.make_tmp ("anthology-video-rendering-XXXXXX");
+    string path = Path.build_filename (directory, "video.y4m");
+    write_video (path);
+    var backend = new MpvBackend ("null");
+    backend.hardware_decoding (false);
+    bool ready = false, loaded = false, failed = false;
+    int realizations = 0, unrealizations = 0, first_frames = 0;
+    backend.ready.connect (() => { ready = true; });
+    backend.loaded.connect (() => { loaded = true; });
+    backend.first_video_frame.connect (() => { first_frames++; });
+    backend.failed.connect (() => { failed = true; });
+    backend.view.realize.connect (() => { realizations++; });
+    backend.view.unrealize.connect (() => { unrealizations++; });
+    var split = new Adw.NavigationSplitView ();
+    split.sidebar = new Adw.NavigationPage (new Gtk.Label ("Navigation"), "Navigation");
+    split.content = new Adw.NavigationPage (backend.view, "Video");
+    split.show_content = true;
+    var window = new Adw.Window ();
+    window.title = "Anthology video rendering fixture";
+    var overlay = new Gtk.Overlay (); overlay.child = split;
+    var floating = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
+    floating.width_request = 320; floating.height_request = 180;
+    floating.halign = floating.valign = Gtk.Align.END;
+    floating.margin_end = floating.margin_bottom = 16;
+    overlay.add_overlay (floating);
+    window.content = overlay;
+    window.resizable = false;
+    window.set_default_size (1000, 600);
+    var narrow = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 700sp"));
+    // Match the application: the breakpoint snapshot still owns the old
+    // video texture until the content maps again.
+    window.notify["current-breakpoint"].connect (() => {
+        if (overlay.get_mapped ())
+            split.collapsed = window.get_current_breakpoint () != null || window.fullscreened;
+    });
+    overlay.map.connect (() => {
+        split.collapsed = window.get_current_breakpoint () != null || window.fullscreened;
+    });
+    window.add_breakpoint ((owned) narrow);
+    var paintable = new Gtk.WidgetPaintable (backend.view);
+    window.present ();
+    for (int i = 0; i < 200 && !ready && !failed; i++) yield delay (10);
+    assert (ready && !failed);
+    backend.load_local (path);
+    for (int i = 0; i < 200 && !loaded && !failed; i++) yield delay (10);
+    assert (loaded && !failed);
+    for (int i = 0; i < 200 && first_frames == 0 && !failed; i++) yield delay (10);
+    yield delay (); // GTK must render the submitted mpv frame.
+    assert_video_visible (window, paintable, "initial playback");
+    assert (first_frames == 1);
+    var context = backend.view.get_context ();
+    foreach (var scheme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
+        Adw.StyleManager.get_default ().color_scheme = scheme;
+        // Resizing across the breakpoint reparents the video via the split.
+        double position = backend.position;
+        window.set_default_size (480, 360); yield delay (300);
+        assert (split.collapsed && unrealizations > 0);
+        assert_video_visible (window, paintable, "narrow playback");
+        assert (backend.view.get_context () == context && !failed && backend.position > position);
+        window.set_default_size (1000, 600); yield delay (300);
+        assert (!split.collapsed);
+        assert_video_visible (window, paintable, "wide playback");
+        // The application moves the live surface into a bottom-right overlay.
+        split.content.child = null; floating.append (backend.view); yield delay (300);
+        assert_video_visible (window, paintable, "floating playback");
+        assert (backend.view.get_context () == context && !failed && backend.position > position);
+        floating.remove (backend.view); split.content.child = backend.view; yield delay (300);
+        assert_video_visible (window, paintable, "expanded playback");
+        // Fullscreen applies the same split transition as the application.
+        window.resizable = true;
+        split.collapsed = true; window.fullscreen (); yield wait_fullscreen (window, true);
+        yield delay (300);
+        assert_video_visible (window, paintable, "fullscreen playback");
+        window.unfullscreen (); yield wait_fullscreen (window, false);
+        split.collapsed = false; yield delay (300);
+        window.resizable = false;
+        // A paused frame must survive context reattachment without a decoder wakeup.
+        backend.set_paused (true); yield delay ();
+        assert (backend.paused);
+        position = backend.position;
+        window.set_default_size (480, 360); yield delay (300);
+        assert (split.collapsed);
+        assert_video_visible (window, paintable, "narrow paused frame");
+        assert (backend.paused && (backend.position - position).abs () < 0.1);
+        window.set_default_size (1000, 600); yield delay (300);
+        assert_video_visible (window, paintable, "wide paused frame");
+        split.content.child = null; floating.append (backend.view); yield delay (300);
+        assert_video_visible (window, paintable, "floating paused frame");
+        assert (backend.paused && (backend.position - position).abs () < 0.1);
+        floating.remove (backend.view); split.content.child = backend.view; yield delay (300);
+        assert_video_visible (window, paintable, "expanded paused frame");
+        assert (backend.view.get_context () == context && !failed);
+        backend.set_paused (false); yield delay ();
+    }
+    assert (realizations > 4 && unrealizations > 4 && first_frames == 1);
+    // Shutdown must also release the renderer when its widget is unrealized.
+    split.content = null;
+    assert (!backend.view.get_realized ());
+    yield backend.close ();
+    window.destroy ();
+    FileUtils.unlink (path); DirUtils.remove (directory);
+}
+
+int main (string[] args) {
+    Environment.set_variable ("GTK_A11Y", "none", true);
+    Environment.set_variable ("GSETTINGS_BACKEND", "memory", true);
+    Test.init (ref args);
+    Intl.setlocale (LocaleCategory.NUMERIC, "C");
+    Gtk.disable_setlocale ();
+    Adw.init ();
+    Test.add_func ("/video/rendering-resize-fullscreen-and-paused-frame", () => {
+        var loop = new MainLoop ();
+        exercise.begin ((source, result) => {
+            try { exercise.end (result); } catch (Error e) { error ("Video rendering fixture: %s", e.message); }
+            loop.quit ();
+        }); loop.run ();
+    });
+    return Test.run ();
+}

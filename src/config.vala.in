@@ -1,0 +1,20 @@
+namespace Anthology.Config {
+    public const string VERSION = "@VERSION@";
+    public const string SOURCE_ROOT = "@SOURCE_ROOT@";
+    public const string LOCALEDIR = "@LOCALEDIR@";
+    public const bool INSTALLED_HELPERS = @INSTALLED_HELPERS@;
+    public const string HELPERDIR = "@HELPERDIR@";
+
+    public string[] music_command () {
+        if (INSTALLED_HELPERS) return {Path.build_filename (HELPERDIR, "anthology-music")};
+        return {"python3", Path.build_filename (SOURCE_ROOT, "helpers/music/main.py"), "--managed-extractor"};
+    }
+
+    public string[] video_command () {
+        if (INSTALLED_HELPERS) return {Path.build_filename (HELPERDIR, "anthology-video")};
+        return {"deno", "run", "--cached-only", "--frozen", "--allow-net", "--allow-env",
+                "--allow-read", "--no-prompt", "--config", Path.build_filename (SOURCE_ROOT, "deno.json"),
+                "--lock", Path.build_filename (SOURCE_ROOT, "deno.lock"),
+                Path.build_filename (SOURCE_ROOT, "helpers/video/main.js")};
+    }
+}

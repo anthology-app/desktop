@@ -1,0 +1,4 @@
+{
+  "nodeModulesDir": "auto",
+  "imports": {"youtubei.js": "npm:youtubei.js@18.3.0"}
+}

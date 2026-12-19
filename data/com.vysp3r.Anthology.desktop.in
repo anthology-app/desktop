@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Anthology
+Comment=Watch YouTube videos and listen to music
+Exec=anthology %U
+Icon=com.vysp3r.Anthology
+Terminal=false
+Type=Application
+Categories=AudioVideo;Player;Music;
+Keywords=YouTube;Video;Music;Audio;
+StartupNotify=true
+DBusActivatable=false
+MimeType=x-scheme-handler/http;x-scheme-handler/https;

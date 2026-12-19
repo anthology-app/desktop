@@ -1,0 +1,8 @@
+/build*/
+/.venv/
+/.tools/
+/.cache/
+/node_modules/
+__pycache__/
+*.pyc
+/po/anthology.pot

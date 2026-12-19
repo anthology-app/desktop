@@ -1,0 +1,143 @@
+name: Native packages
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    container:
+      image: archlinux:base
+      options: --init
+    steps:
+      - name: Install build dependencies in disposable container
+        run: |
+          pacman -Syu --noconfirm base-devel git nodejs python python-pip vala meson ninja pkgconf glib2 json-glib sqlite gtk4 libadwaita libsoup3 gnutls libsecret qrencode avahi mpv libepoxy ffmpeg gettext desktop-file-utils dbus sudo gnupg deno python-mutagen python-certifi python-requests python-urllib3
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Check release version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python - <<'PY'
+          import os, re
+          version = re.search(r"version: '([^']+)'", open('meson.build').read())[1]
+          tag = os.environ['RELEASE_TAG']
+          assert tag == 'v' + version
+          PY
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+      - name: Build, test, install and upgrade packages
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bash packaging/ci/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-packages
+          path: build-artifacts/
+          if-no-files-found: error
+
+  wayland:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    container:
+      image: archlinux:base
+      options: --init
+    steps:
+      - name: Install Wayland and development dependencies
+        run: |
+          pacman -Syu --noconfirm base-devel git nodejs python vala meson ninja pkgconf glib2 json-glib sqlite gtk4 libadwaita libsoup3 gnutls libsecret qrencode avahi mpv libepoxy ffmpeg gettext desktop-file-utils dbus deno python-mutagen python-certifi python-requests python-urllib3 sway wtype mesa noto-fonts
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Run Wayland UI tests
+        run: |
+          set -euo pipefail
+          useradd --create-home ui-tester
+          ui_source=$(mktemp -d /tmp/anthology-ui-source.XXXXXX)
+          trap 'rm -rf -- "$ui_source"' EXIT
+          git -c safe.directory="$GITHUB_WORKSPACE" archive HEAD | tar -x -C "$ui_source"
+          # Arch attaches CAP_SYS_NICE to Sway. The headless renderer can run
+          # without it, so copy the executable without capabilities.
+          install -Dm0755 "$(command -v sway)" "$ui_source/.ci-bin/sway"
+          chown -R ui-tester:ui-tester "$ui_source"
+          runuser -u ui-tester -- bash -euo pipefail -c '
+            cd "$1"
+            export PATH="$1/.ci-bin:$PATH"
+            ui_build=$(mktemp -d /tmp/anthology-ui-build.XXXXXX)
+            trap "rm -rf -- \"$ui_build\"" EXIT
+            meson setup "$ui_build" -Dui_tests=true
+            meson compile -C "$ui_build"
+            bash packaging/ci/wayland.sh meson test -C "$ui_build" --no-rebuild --suite ui --print-errorlogs
+          ' bash "$ui_source"
+
+  release-draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, wayland]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    concurrency: anthology-release-${{ github.ref }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download validated release assets
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name native-packages --dir release-assets
+      - name: Attach assets to the release draft
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(*.pkg.tar.zst)
+          if (( ${#packages[@]} != 1 )); then
+            echo 'Expected one validated Anthology package.' >&2
+            exit 1
+          fi
+          sha256sum -- "${packages[@]}" | diff -u <(LC_ALL=C sort SHA256SUMS) <(LC_ALL=C sort)
+          assets=("${packages[@]}" SHA256SUMS PKGBUILD SRCINFO "anthology-${RELEASE_TAG#v}.tar.gz")
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+
+          release=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -c --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] |
+              if length > 1 then error("Multiple releases for tag") else .[0] end')
+          if [[ $release == null ]]; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --draft --title "$RELEASE_TAG" --generate-notes "${assets[@]}"
+            exit
+          fi
+          if ! jq -e '.draft == true' <<< "$release" >/dev/null; then
+            echo "Release $RELEASE_TAG has already been published." >&2
+            exit 1
+          fi
+
+          missing=()
+          for asset in "${assets[@]}"; do
+            existing=$(jq -c --arg name "$asset" '.assets[] | select(.name == $name)' <<< "$release")
+            if [[ -z $existing ]]; then
+              missing+=("$asset")
+              continue
+            fi
+            checksum=$(sha256sum -- "$asset")
+            if ! jq -e --arg digest "sha256:${checksum%% *}" '.digest == $digest' <<< "$existing" >/dev/null; then
+              echo "The draft already contains different bytes for $asset." >&2
+              exit 1
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
+          fi
+          jq -r .html_url <<< "$release"

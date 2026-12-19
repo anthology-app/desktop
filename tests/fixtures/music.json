@@ -1,0 +1,13 @@
+{
+  "search": [
+    {"resultType":"song","videoId":"aaaaaaaaaaa","title":"Fixture song","duration_seconds":12,"artists":[{"id":"UCfixture","name":"Fixture artist"}]},
+    {"resultType":"artist","browseId":"UCfixture","artist":"Fixture artist"},
+    {"resultType":"album","browseId":"MPREfixture","title":"Fixture album"},
+    {"resultType":"playlist","playlistId":"PLfixture","title":"Fixture playlist"},
+    {"title":"Unavailable entry"}
+  ],
+  "resolution": {"id":"aaaaaaaaaaa","duration":12,"is_live":false,"requested_formats":[
+    {"url":"https://media.invalid/video","format_id":"v","vcodec":"vp9","acodec":"none","http_headers":{"User-Agent":"fixture"}},
+    {"url":"https://media.invalid/audio","format_id":"a","vcodec":"none","acodec":"opus"}
+  ]}
+}

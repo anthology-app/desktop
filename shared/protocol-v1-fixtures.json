@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "description": "Synthetic populated-library baseline followed by backward seeking; repeated delivery must preserve counts.",
+  "changes": [
+    {
+      "id": "8aa3accce646eeebf767804c3eea1795",
+      "actor": "11111111111111111111111111111111",
+      "counter": 1,
+      "clock": 1,
+      "entity": "media",
+      "key": "youtube:aaaaaaaaaaa",
+      "deleted": false,
+      "data": {
+        "id": "11111111111111111111111111111111aaaaaaaaaaa",
+        "provider": "youtube",
+        "service_id": "aaaaaaaaaaa",
+        "kind": "video",
+        "title": "Synthetic media",
+        "duration": 300.0,
+        "is_live": 0,
+        "created_at": 1,
+        "modified_at": 1,
+        "revision": 1,
+        "artwork_uri": null,
+        "view_count_text": null,
+        "published_text": null,
+        "published_at": 0,
+        "music_byline": null,
+        "video_byline": null
+      },
+      "context": {}
+    },
+    {
+      "id": "70e3dfa1f98f836373fb371eb141b9c3",
+      "actor": "11111111111111111111111111111111",
+      "counter": 2,
+      "clock": 2,
+      "entity": "sessions",
+      "key": "7d96e856c88887384d7b6d4900da36ec",
+      "deleted": false,
+      "data": {
+        "media_id": "youtube:aaaaaaaaaaa",
+        "mode": "video",
+        "session": "7d96e856c88887384d7b6d4900da36ec"
+      },
+      "context": {
+        "11111111111111111111111111111111": 1
+      }
+    },
+    {
+      "id": "bd1c1c799c154c8d07109483c57d4417",
+      "actor": "11111111111111111111111111111111",
+      "counter": 3,
+      "clock": 3,
+      "entity": "plays",
+      "key": "0974933cfb47f1ae46fb21421311f230",
+      "deleted": false,
+      "data": {
+        "id": "11111111111111111111111111111111aaaaaaaaaaahistory",
+        "media_id": "youtube:aaaaaaaaaaa",
+        "mode": "video",
+        "amount": 3,
+        "played_at": 1,
+        "created_at": 1
+      },
+      "context": {
+        "11111111111111111111111111111111": 2
+      }
+    },
+    {
+      "id": "031b12c6a4f3e258228fd0a557608176",
+      "actor": "11111111111111111111111111111111",
+      "counter": 4,
+      "clock": 4,
+      "entity": "positions",
+      "key": "video:youtube:aaaaaaaaaaa:7d96e856c88887384d7b6d4900da36ec",
+      "deleted": false,
+      "data": {
+        "id": "11111111111111111111111111111111aaaaaaaaaaaposition",
+        "media_id": "youtube:aaaaaaaaaaa",
+        "mode": "video",
+        "seconds": 120.0,
+        "completed": 0,
+        "session": "7d96e856c88887384d7b6d4900da36ec",
+        "sequence": 1,
+        "created_at": 1,
+        "modified_at": 1
+      },
+      "context": {
+        "11111111111111111111111111111111": 3
+      }
+    },
+    {
+      "id": "abb115a7618b9068519ea16ad8d821c8",
+      "actor": "11111111111111111111111111111111",
+      "counter": 5,
+      "clock": 5,
+      "entity": "positions",
+      "key": "video:youtube:aaaaaaaaaaa:7d96e856c88887384d7b6d4900da36ec",
+      "deleted": false,
+      "data": {
+        "id": "11111111111111111111111111111111aaaaaaaaaaaposition",
+        "media_id": "youtube:aaaaaaaaaaa",
+        "mode": "video",
+        "seconds": 45.0,
+        "completed": 0,
+        "session": "7d96e856c88887384d7b6d4900da36ec",
+        "sequence": 2,
+        "created_at": 1,
+        "modified_at": 2
+      },
+      "context": {
+        "11111111111111111111111111111111": 4
+      }
+    }
+  ],
+  "expected": {
+    "plays": 3,
+    "seconds": 45,
+    "completed": 0
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "version" : 1,
+  "benchmark" : "local-video-decoding",
+  "order" : "software-then-auto",
+  "audio_output" : "null",
+  "viewport_width" : 960,
+  "viewport_height" : 540,
+  "runs" : [
+    {
+      "mode" : "software",
+      "decoder" : "no",
+      "observed_decoders" : [
+        "no"
+      ],
+      "cpu_seconds" : 3.0914978280000001,
+      "elapsed_seconds" : 12.219251,
+      "cpu_percent_one_core" : 25.300223622544461,
+      "renderer_dropped_frames" : 1,
+      "decoder_dropped_frames" : 0,
+      "source_width" : 1920,
+      "loaded" : true,
+      "playback_started" : true,
+      "ended" : true
+    },
+    {
+      "mode" : "auto",
+      "decoder" : "vaapi-copy",
+      "observed_decoders" : [
+        "vaapi-copy",
+        "no"
+      ],
+      "cpu_seconds" : 1.899003558,
+      "elapsed_seconds" : 12.01806,
+      "cpu_percent_one_core" : 15.801248770600246,
+      "renderer_dropped_frames" : 0,
+      "decoder_dropped_frames" : 0,
+      "source_width" : 1920,
+      "loaded" : true,
+      "playback_started" : true,
+      "ended" : true
+    }
+  ]
+}

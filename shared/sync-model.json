@@ -1,0 +1,50 @@
+{
+  "schema_version": 9,
+  "protocol_version": 1,
+  "sqlite_minimum": "3.35.0",
+  "custom_functions": {
+    "anthology_fold": "Unicode casefold for local search; not used by sync SQL"
+  },
+  "portable_tables": [
+    "media",
+    "creators",
+    "media_creators",
+    "follows",
+    "playlists",
+    "playlist_entries",
+    "likes",
+    "feedback",
+    "recent_collections",
+    "history",
+    "positions"
+  ],
+  "local_tables": [
+    "settings",
+    "queue_entries",
+    "queue_state",
+    "download_jobs",
+    "download_files",
+    "download_owners",
+    "download_requests",
+    "playlist_downloads",
+    "cache_entries",
+    "changes"
+  ],
+  "portable_settings": [],
+  "wire_entities": [
+    "media",
+    "creators",
+    "media_creators",
+    "follows",
+    "playlists",
+    "playlist_entries",
+    "likes",
+    "feedback",
+    "recent_collections",
+    "plays",
+    "sessions",
+    "positions",
+    "history_clear",
+    "resume_reset"
+  ]
+}

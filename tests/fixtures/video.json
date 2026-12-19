@@ -1,0 +1,9 @@
+[
+  {"type":"Video","id":"aaaaaaaaaaa","title":"Brief regular video","duration":{"seconds":12},"endpoint":{"metadata":{"url":"/watch?v=aaaaaaaaaaa"}}},
+  {"type":"ShortsLockupView","id":"bbbbbbbbbbb","title":"Recognized Short"},
+  {"type":"ReelItem","id":"ccccccccccc","title":"Reel"},
+  {"type":"Video","id":"ddddddddddd","endpoint":{"metadata":{"url":"/shorts/ddddddddddd"}}},
+  {"type":"Video","id":"eeeeeeeeeee","title":"Live fixture","is_live":true},
+  {"type":"LockupView","content_id":"PLfixture","content_type":"PLAYLIST","metadata":{"title":"Fixture playlist"}},
+  {"type":"Video","title":"Missing identifier"}
+]

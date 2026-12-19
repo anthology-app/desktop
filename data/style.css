@@ -1,0 +1,264 @@
+.page-header { margin: 24px 24px 0; }
+.page-status { margin: 0 24px; }
+.section-header { margin: 16px 24px 0; }
+.heading-actions > flowboxchild,
+.detail-actions > flowboxchild,
+.detail-layout > flowboxchild,
+.watch-actions > flowboxchild { padding: 0; }
+
+.media-grid { background: transparent; }
+.library-results { background: transparent; }
+.browse-results, .browse-results > row { background: transparent; }
+.browse-results > row { padding: 0; }
+.library-creators .media-card { min-width: 128px; }
+.media-grid flowboxchild { padding: 4px; border-radius: 14px; }
+.browse-results > row:hover,
+.library-results > row:hover,
+.library-results > child:hover,
+.media-grid > flowboxchild:hover,
+.quick-picks > flowboxchild:hover,
+.home-mixes > flowboxchild:hover {
+    background: transparent;
+    box-shadow: none;
+}
+/* Keep hover feedback brief; page changes use the shared 180 ms UI fade.
+ * GTK suppresses these transitions when system animations are disabled. */
+.media-card,
+.home-mix {
+    transition: background-color 120ms ease-out;
+}
+.media-row,
+.queue-list > row,
+.navigation-destinations row {
+    transition: background-color 120ms ease-out;
+}
+.media-card {
+    min-width: 200px;
+    padding: 4px;
+    border-radius: 14px;
+    background: transparent;
+}
+.media-card:hover { background: alpha(currentColor, 0.05); }
+.home-mix:hover,
+.quick-picks .media-row:hover { background: mix(@card_bg_color, @window_fg_color, 0.04); }
+.media-card:focus-within,
+.home-mix:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
+.media-primary,
+.media-primary:hover,
+.media-primary:active,
+.media-title,
+.media-title:hover,
+.media-title:active {
+    padding: 4px;
+    border-radius: 10px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.media-title, .media-title:hover, .media-title:active { padding: 0; border-radius: 0; }
+.media-primary:active { background: alpha(@accent_bg_color, 0.12); }
+.media-title:active { color: @accent_color; }
+.creator-links { color: alpha(@window_fg_color, 0.7); }
+.creator-links link { color: inherit; text-decoration: none; }
+.creator-links link:hover, .creator-links link:focus { color: @accent_color; text-decoration: underline; }
+.media-row { border-radius: 10px; padding: 4px 8px; }
+.media-row > button { padding: 4px; }
+.media-row:hover { background: alpha(currentColor, 0.04); }
+.library-results > row:focus-visible,
+.library-results > child:focus-visible,
+.media-grid > flowboxchild:focus-visible,
+.media-row:focus-within {
+    outline: 1px solid alpha(@accent_color, 0.75);
+    outline-offset: -1px;
+    box-shadow: none;
+}
+.video-suggestion-row { padding: 4px 0; }
+.video-suggestion-row menubutton > button { padding: 4px; }
+.artwork {
+    background: alpha(currentColor, 0.07);
+    border-radius: 10px;
+}
+.artwork picture { border-radius: inherit; }
+.avatar-artwork { border-radius: 999px; }
+.duration-badge {
+    background: alpha(black, 0.8);
+    color: white;
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-size: 0.85em;
+    font-weight: bold;
+}
+.skeleton-card {
+    background: alpha(currentColor, 0.06);
+    border-radius: 14px;
+}
+.media-skeletons flowboxchild { padding: 0; }
+.media-skeletons .skeleton-card { padding: 12px; }
+.skeleton-artwork, .skeleton-line { background: alpha(currentColor, 0.07); border-radius: 6px; }
+.skeleton-artwork { border-radius: 10px; }
+.detail-header { padding-bottom: 8px; }
+.queue-list { background: transparent; }
+.queue-list > row { border-radius: 10px; margin-bottom: 4px; }
+.queue-pane { background: @view_bg_color; }
+.video-queue-heading { padding: 12px; }
+.video-queue .queue-list { padding: 4px; }
+.autoplay-prompt { padding: 20px; background: @window_bg_color; }
+.playing-row { background: alpha(@accent_bg_color, 0.12); border-radius: 10px; }
+.playing-row .title, .playing-row .heading { color: @window_fg_color; }
+.compact-player {
+    padding: 0 12px 6px;
+    border-top: 1px solid alpha(currentColor, 0.09);
+    background: @window_bg_color;
+}
+.compact-player.compact { padding-left: 6px; padding-right: 6px; }
+.compact-player > button { padding: 4px; }
+.mini-artwork-button, .mini-artwork-button:hover, .mini-artwork-button:active { padding: 0; border-radius: 7px; }
+.compact-player scale { margin: 0; padding-top: 3px; padding-bottom: 3px; }
+.compact-player .artwork { border-radius: 7px; }
+.floating-video-player {
+    background: black;
+    color: white;
+    border-radius: 12px;
+    box-shadow: 0 4px 18px alpha(black, 0.3);
+}
+.floating-video-header {
+    background: alpha(black, 0.8);
+    color: white;
+    padding: 4px 6px 4px 12px;
+}
+.floating-video-header > button, .floating-video-header > menubutton > button { background: transparent; box-shadow: none; color: white; }
+.floating-video-header > button:hover, .floating-video-header > menubutton > button:hover { background: alpha(white, 0.15); }
+.floating-video-active toast { margin-bottom: 234px; }
+.playback-controls { padding: 4px 8px; }
+.large-play { min-width: 48px; min-height: 48px; }
+.now-playing-cover { box-shadow: 0 12px 32px alpha(black, 0.16); border-radius: 20px; }
+.music-album-link { padding: 4px 10px; border-radius: 999px; font-size: 0.9em; }
+.player-settings { min-width: 220px; }
+.video-surface { background: black; }
+.video-loading-artwork { background: black; border: none; border-radius: 0; }
+.video-controls {
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.68));
+    color: white;
+    padding: 6px 8px;
+}
+.video-controls button { color: white; }
+.video-controls button:hover { background: alpha(white, 0.15); }
+.video-controls popover, .video-controls popover button { color: @window_fg_color; }
+.video-controls scale trough { background: alpha(white, 0.25); }
+.watch-progress trough, .watch-progress progress {
+    min-height: 4px;
+    border: none;
+    border-radius: 0;
+}
+.watch-progress trough { background: alpha(white, 0.5); }
+.watch-progress progress { background: @accent_bg_color; }
+
+.inline-video-controls { padding: 0; }
+.inline-video-controls button, .inline-video-controls menubutton > button {
+    background: transparent;
+    box-shadow: none;
+}
+.inline-video-controls .video-action-buttons > button,
+.inline-video-controls .video-action-buttons > menubutton > button,
+.inline-video-controls .transport-buttons > button { min-width: 24px; min-height: 28px; padding: 6px; }
+
+.creator-card .avatar-artwork { margin: 8px 0; }
+.watch-details > * { margin-left: 24px; margin-right: 24px; }
+.watch-layout.horizontal .watch-details > * { margin-left: 0; margin-right: 0; }
+.watch-actions button { padding: 6px 10px; }
+.chapter-timestamps { background: transparent; }
+.chapter-timestamps > row {
+    margin: 3px 4px;
+    padding: 8px 12px;
+    border-radius: 8px;
+}
+.chapter-timestamps > row:not(:selected) { background: @card_bg_color; }
+.chapter-timestamps > row:not(:selected):hover { background: mix(@card_bg_color, @window_fg_color, 0.08); }
+.video-next-panel.watch-section {
+    border-top: 1px solid alpha(@window_fg_color, 0.1);
+    padding-top: 20px;
+}
+.watch-section-divider { background: alpha(@window_fg_color, 0.1); }
+.player-loading {
+    background: alpha(black, 0.8);
+    color: white;
+    border-radius: 10px;
+    padding: 12px 16px;
+}
+.video-feedback {
+    background: alpha(black, 0.8);
+    color: white;
+    border-radius: 999px;
+    padding: 12px 20px;
+    font-weight: bold;
+}
+
+.heading-actions > flowboxchild,
+.heading-actions > flowboxchild:hover,
+.heading-actions > flowboxchild:active,
+.detail-actions > flowboxchild,
+.detail-actions > flowboxchild:hover,
+.detail-actions > flowboxchild:active,
+.detail-layout > flowboxchild,
+.detail-layout > flowboxchild:hover,
+.detail-layout > flowboxchild:active,
+.watch-actions > flowboxchild,
+.watch-actions > flowboxchild:hover,
+.watch-actions > flowboxchild:active {
+    background: transparent;
+    box-shadow: none;
+}
+
+.compact-player .playback-controls { padding: 0; }
+.compact-progress { margin-bottom: 4px; }
+.compact-progress scale { padding: 0; }
+.compact-progress scale trough,
+.compact-progress scale highlight { min-height: 3px; border-radius: 0; }
+.compact-progress scale slider { min-width: 16px; min-height: 16px; opacity: 0; transition: opacity 120ms ease-out; }
+.compact-progress scale:hover slider,
+.compact-progress scale:focus-within slider { opacity: 1; }
+
+.anthology-sidebar { background: @sidebar_bg_color; color: @sidebar_fg_color; }
+.navigation-pane {
+    padding: 12px 8px;
+}
+.navigation-pane .navigation-destinations { background: transparent; }
+.navigation-heading {
+    font-size: 0.9em;
+    font-weight: 700;
+    color: alpha(currentColor, 0.7);
+    padding: 2px 10px 4px;
+}
+.navigation-pin button { border-radius: 10px; }
+.navigation-pin .navigation-unpin { opacity: 0.65; }
+.navigation-pin:hover .navigation-unpin,
+.navigation-pin:focus-within .navigation-unpin { opacity: 1; }
+.navigation-destinations row {
+    min-height: 24px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    margin-bottom: 2px;
+}
+.navigation-pane .navigation-modes button:checked {
+    background: @accent_bg_color;
+    color: @accent_fg_color;
+}
+.navigation-destinations row:selected {
+    background: alpha(@window_fg_color, 0.1);
+    color: @window_fg_color;
+}
+.navigation-destinations row:hover:not(:selected) { background: alpha(currentColor, 0.06); }
+
+.now-playing .playback-controls { padding: 0; }
+.now-playing .transport-buttons > button.large-play { min-width: 56px; min-height: 56px; }
+.now-playing .transport-buttons { margin-top: 4px; }
+.music-player-actions > flowboxchild { padding: 0; background: transparent; }
+.now-playing .transport-buttons > button:not(.large-play),
+.music-player-actions button,
+.music-player-actions menubutton > button { min-width: 24px; min-height: 24px; padding: 8px 12px; border-radius: 10px; }
+.music-queue-heading { padding: 20px 20px 12px; }
+.home-mixes > flowboxchild { padding: 0; background: transparent; }
+.home-mix { padding: 16px; border-radius: 14px; background: @card_bg_color; }
+.quick-picks .media-row { background: @card_bg_color; }
+.quick-picks > flowboxchild { padding: 0; background: transparent; }
