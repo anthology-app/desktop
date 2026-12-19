@@ -4,7 +4,7 @@
 
 <h1 align="center">Anthology</h1>
 
-<p align="center">Watch YouTube and listen to YouTube Music in one native Linux app. No account required.</p>
+<p align="center">Watch YouTube and listen to YouTube Music in one native Linux app without an account.</p>
 
 <p align="center">
   <a href="https://github.com/anthology-app/desktop/wiki/Installation">Installation</a> ·
