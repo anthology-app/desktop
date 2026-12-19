@@ -12,4 +12,5 @@ For installation and everyday use, see the [Anthology Wiki](https://github.com/a
 | Review credits and licenses | [Asset attribution](ATTRIBUTION.md) and [third-party dependencies](DEPENDENCIES.md) |
 | Profile the app | [Browsing](browse-measurement.md), [storage](storage-measurement.md) and [playback](playback-measurement.json) |
 | Package the app | [Arch Linux](packaging.md) and [Flatpak](flatpak.md) |
+| Browse previous versions | [Release history](release-history.md) |
 | Prepare an Arch release | [Release maintenance](releasing.md) |
