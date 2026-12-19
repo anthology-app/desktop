@@ -47,6 +47,21 @@ jobs:
           path: build-artifacts/
           if-no-files-found: error
 
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Build and test on Arch Linux ARM
+        run: bash packaging/ci/arm64.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-packages-arm64
+          path: build-artifacts/
+          if-no-files-found: error
+
   wayland:
     needs: build
     runs-on: ubuntu-latest
@@ -84,7 +99,7 @@ jobs:
 
   release-draft:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, wayland]
+    needs: [build, arm64, wayland]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -96,15 +111,22 @@ jobs:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
       - name: Download validated release assets
-        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name native-packages --dir release-assets
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name native-packages --dir release-assets
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name native-packages-arm64 --dir arm-assets
+          for asset in PKGBUILD SRCINFO "anthology-${RELEASE_TAG#v}.tar.gz"; do
+            cmp "release-assets/$asset" "arm-assets/$asset"
+          done
+          cp arm-assets/*-aarch64.pkg.tar.zst release-assets/
+          cat arm-assets/SHA256SUMS >> release-assets/SHA256SUMS
       - name: Attach assets to the release draft
         working-directory: release-assets
         run: |
           set -euo pipefail
           shopt -s nullglob
           packages=(*.pkg.tar.zst)
-          if (( ${#packages[@]} != 1 )); then
-            echo 'Expected one validated Anthology package.' >&2
+          if (( ${#packages[@]} != 2 )) || [[ ${packages[0]} != *-aarch64.pkg.tar.zst || ${packages[1]} != *-x86_64.pkg.tar.zst ]]; then
+            echo 'Expected one validated package per architecture.' >&2
             exit 1
           fi
           sha256sum -- "${packages[@]}" | diff -u <(LC_ALL=C sort SHA256SUMS) <(LC_ALL=C sort)

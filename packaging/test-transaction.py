@@ -20,9 +20,11 @@ def run(*args, **kwargs):
 
 
 def transaction(initial, upgrade, seed):
+    arch = os.uname().machine
     for directory in (initial, upgrade):
         package = next(directory.glob("anthology-*.pkg.tar.zst"))
         info = subprocess.check_output(["bsdtar", "-xOf", package, ".PKGINFO"], text=True)
+        assert f"arch = {arch}" in info.splitlines(), "Unexpected package architecture"
         assert not re.search(r"^(?:opt)?depend = yt-dlp(?:-nightly|-ejs)?(?:[<>=:]|$)", info, re.MULTILINE), \
             "The package must use Anthology's managed extractor"
     with tempfile.TemporaryDirectory(prefix="anthology-pacman-") as directory:
@@ -48,7 +50,7 @@ CacheDir = {root}/var/cache/pacman/pkg
 LogFile = {root}/var/log/pacman.log
 HookDir = {root}/etc/pacman.d/hooks
 GPGDir = {keyring}
-Architecture = x86_64
+Architecture = {arch}
 SigLevel = Required
 LocalFileSigLevel = Required
 [anthology]
@@ -63,9 +65,9 @@ Server = file://{host}/current
             assert (result.returncode == 0) == success, "Unexpected pacman result"
 
         def fixture_package(name, version, provides=(), executable=None):
-            path = temporary / f'{name}-{version}-x86_64.pkg.tar'
+            path = temporary / f'{name}-{version}-{arch}.pkg.tar'
             metadata = (f'pkgname = {name}\npkgver = {version}\n'
-                        'pkgdesc = Disposable transaction fixture\narch = x86_64\n')
+                        f'pkgdesc = Disposable transaction fixture\narch = {arch}\n')
             metadata += ''.join(f'provides = {item}\n' for item in provides)
             with tarfile.open(path, 'w') as archive:
                 content = metadata.encode()
@@ -90,6 +92,10 @@ Server = file://{host}/current
         installed = subprocess.check_output(['pacman', '-Q'], text=True).splitlines()
         providers = [name + '=' + version for name, version in (line.split() for line in installed)
                      if name not in {'anthology', 'yt-dlp', 'yt-dlp-nightly', 'yt-dlp-ejs'}]
+        # Arch Linux ARM can provide Deno via the upstream binary recipe.
+        for name, version in (line.split() for line in installed):
+            if name == 'deno-bin':
+                providers.append('deno=' + version)
         system = fixture_package('anthology-test-system', '1-1', providers)
         pacman('-U', str(system))
         pacman('-Syy', 'anthology')

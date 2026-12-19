@@ -23,6 +23,7 @@ class PackagingTests(unittest.TestCase):
         sources = json.loads((ROOT / "packaging/python-sources.json").read_text())
         self.assertEqual({r["name"]: r["version"] for r in sources}, pins)
         for row in sources:
+            self.assertTrue(row["filename"].endswith("-none-any.whl"))
             self.assertTrue(row["url"].startswith("https://files.pythonhosted.org/packages/"))
             self.assertTrue(row["url"].endswith("/" + row["filename"]))
             self.assertRegex(row["sha256"], r"^[a-f0-9]{64}$")
@@ -52,6 +53,7 @@ class PackagingTests(unittest.TestCase):
                 self.assertFalse(parts[0].startswith("build"))
             recipe = (first / "anthology/PKGBUILD").read_text()
             self.assertIn(hashlib.sha256((first / "anthology" / tar_name).read_bytes()).hexdigest(), recipe)
+            self.assertIn("arch=('x86_64' 'aarch64')", recipe)
             self.assertIn("'deno>=2.9.8'", recipe)
             self.assertNotIn("'yt-dlp-nightly>=", recipe)
             self.assertNotIn("'yt-dlp-ejs=", recipe)
