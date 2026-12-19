@@ -5,6 +5,10 @@ on:
     tags: ['v[0-9]*']
   workflow_dispatch:
 
+concurrency:
+  group: native-packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
 permissions:
   contents: read
 
