@@ -17,17 +17,17 @@
 <table>
   <tr><th width="50%">Video Home</th><th width="50%">Music Home</th></tr>
   <tr>
-    <td><img src="assets/screenshots/video-home.png" alt="Continue Watching and Watch Again with Blender Studio films" width="100%"></td>
-    <td><img src="assets/screenshots/music-home.png" alt="Quick picks, mixes, and recently played albums" width="100%"></td>
+    <td><img src="assets/screenshots/video-home.png" alt="Spring playing in the floating mini-player over Continue Watching and Watch Again" width="100%"></td>
+    <td><img src="assets/screenshots/music-home.png" alt="Music Home with Quick Picks, recently played albums, and a mini-player for Tycho’s A Walk" width="100%"></td>
   </tr>
   <tr><th>Expanded music player</th><th>Video playback</th></tr>
   <tr>
     <td><img src="assets/screenshots/music-player.png" alt="Tycho’s A Walk in the expanded player with the Up Next queue" width="100%"></td>
-    <td><img src="assets/screenshots/video-player.png" alt="Spring by Blender Studio with a video queue and suggestions" width="100%"></td>
+    <td><img src="assets/screenshots/video-player.png" alt="Spring by Blender Studio with playback controls, vote counts, a queue, and suggestions" width="100%"></td>
   </tr>
 </table>
 
-<sub>Demo profile with public videos from <a href="https://www.youtube.com/@BlenderStudio">Blender Studio</a> and music from <a href="https://music.youtube.com/">YouTube Music</a>. Playback history and queues are staged.</sub>
+<sub>Demo profile with public videos from <a href="https://www.youtube.com/@BlenderStudio">Blender Studio</a> and music from <a href="https://music.youtube.com/">YouTube Music</a>. Playback history and queues are staged. The video player shows likes and estimated dislikes from the optional <a href="https://returnyoutubedislike.com/">Return YouTube Dislike</a> integration.</sub>
 
 ## Features
 
