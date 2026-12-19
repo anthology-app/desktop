@@ -1,8 +1,10 @@
+import base64
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -16,6 +18,34 @@ spec.loader.exec_module(prepare)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_installed_documentation_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["bash", "packaging/install-docs.sh", directory], cwd=ROOT, check=True)
+            for page in root.rglob("*.md"):
+                for url in re.findall(r'(?:\]\(|(?:src|href)=")([^")\s]+)', page.read_text()):
+                    if "://" in url or url.startswith("#"):
+                        continue
+                    target = (page.parent / url.split("#")[0]).resolve()
+                    self.assertTrue(target.is_relative_to(root) and target.exists(), f"{page}: {url}")
+
+    def test_flatpak_sources_match_reviewed_pins(self):
+        manifest = json.loads((ROOT / "packaging/flatpak/com.vysp3r.Anthology.json").read_text())
+        modules = {module["name"]: module["sources"] for module in manifest["modules"]}
+        music = {source["url"]: source["sha256"] for source in modules["music-dependencies"]}
+        pin = json.loads((ROOT / "helpers/music/yt-dlp-nightly.json").read_text())
+        url = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/" + pin["version"] + "/yt-dlp"
+        self.assertEqual(music[url], pin["sha256"])
+        for wheel in json.loads((ROOT / "packaging/python-sources.json").read_text()):
+            self.assertEqual(music[wheel["url"]], wheel["sha256"])
+        js = {s["dest"]: s["sha512"] for s in modules["anthology"] if "sha512" in s}
+        lock = json.loads((ROOT / "deno.lock").read_text())
+        expected = {"node_modules/" + spec.rsplit("@", 1)[0]: base64.b64decode(row["integrity"].removeprefix("sha512-")).hex()
+                    for spec, row in lock["npm"].items()}
+        self.assertEqual(js, expected)
+        self.assertEqual({arch for source in modules["deno"] for arch in source.get("only-arches", [])},
+                         {"x86_64", "aarch64"})
+
     def test_every_runtime_pin_has_an_immutable_source(self):
         pins = dict(line.strip().split("==") for line in (ROOT / "helpers/requirements.lock").read_text().splitlines() if line.strip())
         pins.pop("meson")

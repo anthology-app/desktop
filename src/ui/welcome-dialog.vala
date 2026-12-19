@@ -22,7 +22,9 @@ namespace Anthology {
             var screen = new Adw.StatusPage ();
             screen.icon_name = "com.vysp3r.Anthology";
             screen.title = title;
-            screen.description = _("Set up yt-dlp to play and download media. If you skip this step, Anthology will set it up on first use.");
+            ready = Config.FLATPAK;
+            screen.description = ready ? _("yt-dlp is ready.") :
+                _("Set up yt-dlp to play and download media. If you skip this step, Anthology will set it up on first use.");
 
             var actions = new Gtk.Box (Gtk.Orientation.VERTICAL, 6);
             actions.halign = Gtk.Align.CENTER;
@@ -57,6 +59,7 @@ namespace Anthology {
                 else close ();
             });
             actions.append (later);
+            update_actions ();
 
             screen.child = actions;
             var scroll = new Gtk.ScrolledWindow ();
@@ -138,7 +141,8 @@ namespace Anthology {
                 _("Build a queue or save your favorites."));
             append_page ("folder-download-symbolic", _("Playback Setup"),
                 _("Anthology uses yt-dlp to play and save media.") + "\n\n" +
-                _("If you skip setup, Anthology downloads yt-dlp when playback or a download first needs it. Later updates run in the background."));
+                (Config.FLATPAK ? _("Update the Flatpak to update yt-dlp.") :
+                 _("If you skip setup, Anthology downloads yt-dlp when playback or a download first needs it. Later updates run in the background.")));
 
             var overlay = new Gtk.Overlay ();
             overlay.child = pages;

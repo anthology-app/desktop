@@ -1,0 +1,240 @@
+{
+  "app-id": "com.vysp3r.Anthology",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
+  "sdk": "org.gnome.Sdk",
+  "command": "anthology",
+  "finish-args": [
+    "--share=network",
+    "--share=ipc",
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--socket=pulseaudio",
+    "--device=dri",
+    "--talk-name=org.kde.StatusNotifierWatcher"
+  ],
+  "cleanup": [
+    "/include",
+    "/lib/pkgconfig",
+    "/lib/cmake",
+    "*.la",
+    "*.a",
+    "/share/man",
+    "*.pyc",
+    "/lib/python*/site-packages/*/direct_url.json"
+  ],
+  "modules": [
+    {
+      "name": "qrencode",
+      "buildsystem": "cmake-ninja",
+      "config-opts": [
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DWITH_TOOLS=OFF",
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://github.com/fukuchi/libqrencode/archive/v4.1.1.tar.gz",
+          "sha256": "5385bc1b8c2f20f3b91d258bf8ccc8cf62023935df2d2676b5b67049f31a049c"
+        }
+      ]
+    },
+    {
+      "name": "libass",
+      "buildsystem": "autotools",
+      "config-opts": [
+        "--disable-static"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz",
+          "sha256": "2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc"
+        }
+      ]
+    },
+    {
+      "name": "libplacebo",
+      "buildsystem": "meson",
+      "config-opts": [
+        "-Ddemos=false",
+        "-Dopengl=enabled",
+        "-Dvulkan=disabled"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://github.com/haasn/libplacebo/archive/v7.387.0.tar.gz",
+          "sha256": "f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5"
+        },
+        {
+          "type": "archive",
+          "url": "https://github.com/Dav1dde/glad/archive/73db193f853e2ee079bf3ca8a64aa2eaf6459043.tar.gz",
+          "sha256": "33dbeae44d8315ece57e14eba4b1b4a02ac5406d1c4f49cd20048c91522a6b9a",
+          "dest": "3rdparty/glad"
+        },
+        {
+          "type": "archive",
+          "url": "https://github.com/fastfloat/fast_float/archive/97b54ca9e75f5303507699d27c6b4f4efe4641a1.tar.gz",
+          "sha256": "2b132274539286e41f37857cac22aa8441d21bd86d55de825a3342b149f66801",
+          "dest": "3rdparty/fast_float"
+        }
+      ]
+    },
+    {
+      "name": "mpv",
+      "buildsystem": "meson",
+      "config-opts": [
+        "-Dlibmpv=true",
+        "-Dcplayer=false",
+        "-Dbuild-date=false",
+        "-Dlua=disabled",
+        "-Djavascript=disabled",
+        "-Dgl=enabled",
+        "-Dpulse=enabled",
+        "-Dvulkan=disabled"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://github.com/mpv-player/mpv/archive/v0.42.0.tar.gz",
+          "sha256": "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd"
+        }
+      ]
+    },
+    {
+      "name": "deno",
+      "buildsystem": "simple",
+      "build-commands": [
+        "install -Dm755 deno /app/bin/deno",
+        "install -Dm644 LICENSE.md /app/share/licenses/deno/LICENSE.md"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip",
+          "sha256": "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909",
+          "only-arches": [
+            "x86_64"
+          ],
+          "strip-components": 0
+        },
+        {
+          "type": "archive",
+          "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-unknown-linux-gnu.zip",
+          "sha256": "038787cef2029b4c8260abfea17bbfd7b7af2d62e023d4d629d0006848c36df1",
+          "only-arches": [
+            "aarch64"
+          ],
+          "strip-components": 0
+        },
+        {
+          "type": "file",
+          "url": "https://raw.githubusercontent.com/denoland/deno/v2.9.9/LICENSE.md",
+          "sha256": "f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588"
+        }
+      ]
+    },
+    {
+      "name": "music-dependencies",
+      "buildsystem": "simple",
+      "build-commands": [
+        "pip3 install --no-index --no-deps --no-compile --prefix=/app *.whl",
+        "install -Dm755 yt-dlp /app/bin/yt-dlp",
+        "test \"$(yt-dlp --ignore-config --no-plugin-dirs --version)\" = \"2026.12.17.232812\""
+      ],
+      "sources": [
+        {
+          "type": "file",
+          "url": "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/2026.12.17.232812/yt-dlp",
+          "sha256": "9a7164c1e50339e2a4ff64a779fed67102afb1a3eea2e0be38cb2c6cdaf11ae3"
+        },
+        {
+          "type": "file",
+          "url": "https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl",
+          "sha256": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1"
+        },
+        {
+          "type": "file",
+          "url": "https://files.pythonhosted.org/packages/fc/ad/d07d7862a62ffa6d79d68074d14823243dd235a77c45262acbf6adeb28bf/charset_normalizer-3.5.2-py3-none-any.whl",
+          "sha256": "b6b751274acb69d77b3323d6b7dbaa3c7fdfc1eb829b7eb61d262f32e1af9685"
+        },
+        {
+          "type": "file",
+          "url": "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl",
+          "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
+        },
+        {
+          "type": "file",
+          "url": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+          "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"
+        },
+        {
+          "type": "file",
+          "url": "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl",
+          "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3"
+        },
+        {
+          "type": "file",
+          "url": "https://files.pythonhosted.org/packages/29/ad/6d471ea9d81e1f59a4d01badda21e7f3f508b94ed171c677b6547b292f73/ytmusicapi-1.12.3-py3-none-any.whl",
+          "sha256": "f65db840907a43ca23b29bd563951a1e390fbe2089d7aa4ddbe2043824b2acd9"
+        },
+        {
+          "type": "file",
+          "url": "https://files.pythonhosted.org/packages/47/d8/a29e4e3991765e7ce4ed1f7e4074fe1ba9da03e0048639734de60f9cadb9/mutagen-1.48.1-py3-none-any.whl",
+          "sha256": "4f077fe87d3fc7fba259aa63d8c026b18382ca6a42ef37c61e16f1b1b5b82fe7"
+        }
+      ]
+    },
+    {
+      "name": "anthology",
+      "buildsystem": "simple",
+      "build-commands": [
+        "bash packaging/flatpak/install.sh"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": "source"
+        },
+        {
+          "type": "archive",
+          "url": "https://registry.npmjs.org/@bufbuild/protobuf/-/protobuf-2.16.0.tgz",
+          "sha512": "1566b4b0f96a606260a53b3a3b105170bfc05b8253d0e20ef96d5a8deae5ba84d587c095d01ed7335aac3424609e44829110a038808a1d1425635ee3aec9b4f9",
+          "dest": "node_modules/@bufbuild/protobuf"
+        },
+        {
+          "type": "archive",
+          "url": "https://registry.npmjs.org/fflate/-/fflate-0.8.3.tgz",
+          "sha512": "b5b64db89acbc06529df3b2106d772e16f8e47166e221f1ae629722044030b9ad8d5fdd4db424caf2d0b977581cd4e7c1192ac12e2455e16f9830bfc0ac3ef80",
+          "dest": "node_modules/fflate"
+        },
+        {
+          "type": "archive",
+          "url": "https://registry.npmjs.org/meriyah/-/meriyah-7.4.1.tgz",
+          "sha512": "ddf216fddcabad2ef16dcc6cfc41ecb4f4d95fd97f3552c3ad70756fe9cd2a84bdf0ca41a273c7e2467d3175311f5413958df88e9ee2afb78cb6cd450c2f7078",
+          "dest": "node_modules/meriyah"
+        },
+        {
+          "type": "archive",
+          "url": "https://registry.npmjs.org/youtubei.js/-/youtubei.js-18.3.0.tgz",
+          "sha512": "e82c27fd4f1af8e8e9669e5782a3a3c32ecb93446b19abe6dc8e733bba9958ef9f7acdb4be158c667954b3487ff7b4b08d2d00b31019ad9e5b27ce570495564f",
+          "dest": "node_modules/youtubei.js"
+        },
+        {
+          "type": "file",
+          "url": "https://raw.githubusercontent.com/bufbuild/protobuf-es/v2.16.0/LICENSE",
+          "sha256": "c04b4216f1cd4c5a4f7fb2f2a1b0ae70d847e9e0cac7c9dee9bf8cc03177c449",
+          "dest": "protobuf-notices"
+        },
+        {
+          "type": "file",
+          "url": "https://raw.githubusercontent.com/bufbuild/protobuf-es/v2.16.0/packages/protobuf/src/wire/varint.ts",
+          "sha256": "794a4cffb99eb15483efa73ee038e493d28bea3d247c0be9f13740c546b0c259",
+          "dest": "protobuf-notices"
+        }
+      ]
+    }
+  ]
+}

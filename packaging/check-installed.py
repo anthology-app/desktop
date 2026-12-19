@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 
 
-def check(command, managed_extractor=False):
+def check(command, managed_extractor=False, bundled=False):
     with tempfile.TemporaryDirectory(prefix="anthology-installed-") as directory:
-        environment = {"PATH": "/usr/local/bin:/usr/bin", "HOME": directory, "XDG_CACHE_HOME": directory,
+        environment = {"PATH": "/app/bin:/usr/bin" if bundled else "/usr/local/bin:/usr/bin", "HOME": directory, "XDG_CACHE_HOME": directory,
                        "LANG": "C.UTF-8", "DENO_NO_UPDATE_CHECK": "1"}
         request = {"version": 1, "id": "installed-check", "operation": "capabilities", "params": {}}
         child = subprocess.run(command, input=json.dumps(request) + "\n", text=True,
@@ -31,11 +31,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("/"))
     parser.add_argument("--video", type=Path)
+    parser.add_argument("--flatpak", action="store_true")
     args = parser.parse_args()
     if args.video:
         check([str(args.video.resolve())])
     else:
-        root = args.root.resolve() / "usr/lib/anthology"
+        root = args.root.resolve() / ("app/lib/anthology" if args.flatpak else "usr/lib/anthology")
         for helper in ("anthology-video", "anthology-music"):
-            check([str(root / helper)], managed_extractor=helper == "anthology-music")
+            check([str(root / helper)], managed_extractor=helper == "anthology-music" and not args.flatpak,
+                  bundled=args.flatpak)
     print("Installed helper capabilities pass offline")

@@ -3,3 +3,4 @@ option('playback_experiment', type: 'boolean', value: false, description: 'Build
 option('native_app', type: 'boolean', value: true, description: 'Build the GTK/libadwaita desktop application')
 option('ui_tests', type: 'boolean', value: false, description: 'Run application UI checks (requires a display)')
 option('installed_helpers', type: 'boolean', value: false, description: 'Use packaged helpers under libexecdir instead of the source checkout')
+option('flatpak', type: 'boolean', value: false, description: 'Use Flatpak desktop integration and its bundled yt-dlp nightly')

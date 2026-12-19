@@ -17,6 +17,7 @@ namespace Anthology {
         }
 
         internal static async void add_asset_proxy (Json.Object options, Cancellable? cancel) throws Error {
+            if (Config.FLATPAK) return;
             try {
                 options.set_string_member ("extractor_proxy", yield NetworkProxy.get_default ().proxy_for (ASSETS, cancel));
             } catch (IOError.CANCELLED e) { throw e; }
@@ -24,6 +25,7 @@ namespace Anthology {
         }
 
         internal static void check () {
+            if (Config.FLATPAK) return;
             int64 now = get_monotonic_time ();
             if (stopping || update_cancel != null || now < next_check) return;
             next_check = now + RETRY_INTERVAL;

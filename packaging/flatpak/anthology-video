@@ -1,0 +1,5 @@
+#!/bin/sh
+export DENO_NO_UPDATE_CHECK=1
+cd /app/lib/anthology || exit 1
+exec deno run --cached-only --frozen --node-modules-dir=manual --no-remote \
+    --no-code-cache --no-prompt --allow-net --allow-env --allow-read video/main.js

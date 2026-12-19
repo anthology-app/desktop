@@ -14,8 +14,9 @@ namespace Anthology {
             var page = new Adw.PreferencesPage ();
             var topics = new Adw.PreferencesGroup ();
             add_topic (topics, _("Playback Setup"), {
-                _("Choose Set Up Playback on the welcome screen, or open the tour here."),
-                _("If you skip setup, Anthology downloads yt-dlp when playback or a download first needs it. Later updates run in the background."),
+                Config.FLATPAK ? _("yt-dlp is ready.") : _("Choose Set Up Playback on the welcome screen, or open the tour here."),
+                Config.FLATPAK ? _("Update the Flatpak to update yt-dlp.") :
+                    _("If you skip setup, Anthology downloads yt-dlp when playback or a download first needs it. Later updates run in the background."),
                 _("If playback fails, go to Preferences → General → Troubleshooting and choose Run Check under Public Playback Check.")
             });
             add_topic (topics, _("Search and Browsing"), {

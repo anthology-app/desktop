@@ -57,7 +57,7 @@ namespace Anthology {
 
         public DesktopIntegration (Storage.Library library, PlaybackCoordinator coordinator, DBusConnection connection) throws Error {
             this.library = library; this.coordinator = coordinator; this.connection = connection;
-            tray_name = "org.kde.StatusNotifierItem-%u-1".printf (Posix.getpid ());
+            tray_name = Config.FLATPAK ? "com.vysp3r.Anthology.Tray" : "org.kde.StatusNotifierItem-%u-1".printf (Posix.getpid ());
             var root = new MprisRoot ();
             root.show_requested.connect (() => { if (!closing) show_requested (); });
             root.quit_requested.connect (() => { if (!closing) quit_requested (); });
@@ -81,7 +81,8 @@ namespace Anthology {
                 foreach (uint id in registrations) connection.unregister_object (id);
                 throw e;
             }
-            mpris_owner = Bus.own_name_on_connection (connection, MPRIS_NAME, BusNameOwnerFlags.NONE, null, null);
+            string mpris_name = Config.FLATPAK ? "org.mpris.MediaPlayer2.com.vysp3r.Anthology" : MPRIS_NAME;
+            mpris_owner = Bus.own_name_on_connection (connection, mpris_name, BusNameOwnerFlags.NONE, null, null);
             tray_owner = Bus.own_name_on_connection (connection, tray_name, BusNameOwnerFlags.NONE,
                 () => { tray_owned = true; register_tray.begin (); },
                 () => { tray_owned = false; set_available (false); });

@@ -1,5 +1,6 @@
 namespace Anthology.Config {
     public const string VERSION = "@VERSION@";
+    public const bool FLATPAK = @FLATPAK@;
     public const string SOURCE_ROOT = "@SOURCE_ROOT@";
     public const string LOCALEDIR = "@LOCALEDIR@";
     public const bool INSTALLED_HELPERS = @INSTALLED_HELPERS@;
