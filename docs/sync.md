@@ -1,12 +1,8 @@
-# Sync with Android
+# Desktop sync implementation
 
-Sync is optional and off by default. Ordinary browsing, playback, library edits, downloads, and saved queues work without pairing or an account. Your devices keep their local libraries and accept edits while offline.
+See [Sync with Android](https://github.com/anthology-app/desktop/wiki/Sync-with-Android) for pairing and recovery instructions.
 
-On desktop, open **Preferences → Sync**, turn on **Enable Sync**, and choose **Pair Device…**. The pairing dialog automatically creates a QR code using this computer’s active LAN or VPN address. On Android, open **Settings → Sync**, enable sync, and scan the QR code or paste the code from **Copy pairing code**. The copy button also supports keyboard, screen reader, and camera-free use. A code works once and expires after five minutes. Treat it as a temporary password.
-
-**Advanced**, below **Sharing options**, shows the detected **Computer address** with a copy button. If several networks are available, choose the one shared with Android under **Network address** before pairing. **Use a different address** makes the same address field editable for VPN or other custom setups; switching back restores the detected address and retains the custom value for later. The pairing dialog does not expose an address field.
-
-Expand **Sharing Options** to choose whether to share history and playback progress. Both choices initially remain off. Library data syncs whenever sync is enabled, independently of these two options.
+## Host and replication
 
 Keep desktop Anthology running when you want Android to sync. Tray mode keeps the host available. The host stops when Anthology quits. Both devices must be on the same local network or a VPN that permits connections to the desktop. The host first binds TCP port 47831. If that port is occupied, the operating system selects an available port. Anthology remembers that port in its private recovery checkpoint and tries it on the next start, keeping paired endpoints stable while the port remains available. The selected port appears in **Advanced → Computer address** and in new pairing codes. The host accepts private IPv4, carrier-grade NAT VPN addresses, IPv6 unique-local/link-local addresses, and loopback. Globally routed addresses are outside this initial scope. This feature does not configure your router, forward ports, or provide public hosting. Desktop does not advertise a discovery service or scan the network. It reads its own interface addresses locally; Android connects directly to the address in the pairing code.
 

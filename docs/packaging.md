@@ -1,6 +1,6 @@
 # Native packaging
 
-Anthology distributes x86_64 and aarch64 Arch packages through [GitHub Releases](https://github.com/anthology-app/desktop/releases). See [installation](guide/Installation.md), [release maintenance](releasing.md) and [GitHub Actions](https://github.com/anthology-app/desktop/actions).
+Anthology distributes x86_64 and aarch64 Arch packages through [GitHub Releases](https://github.com/anthology-app/desktop/releases). See [installation](https://github.com/anthology-app/desktop/wiki/Installation), [release maintenance](releasing.md) and [GitHub Actions](https://github.com/anthology-app/desktop/actions).
 
 ## Package contents
 
@@ -42,11 +42,11 @@ The package removes Python bytecode and local pip provenance files, and retains 
 
 ## GitHub Actions
 
-`.github/workflows/packages.yml` builds on main pushes, version tags and manual dispatches. Disposable Arch containers run the offline suite, installed helper checks, temporary signed pacman transaction tests and Wayland UI tests. The test signing key is disposable. Release assets are unsigned.
+`.github/workflows/packages.yml` runs Desktop CI on pull requests to main, main pushes, version tags and manual dispatches. The [Flatpak checks](flatpak.md) run separately on both architectures. Only Arch packages and their supporting files go to GitHub Releases. Disposable Arch containers run the offline suite, installed helper checks, temporary signed pacman transaction tests and Wayland UI tests. The test signing key is disposable. Release assets are unsigned.
 
 The x86_64 build uses the Arch base image. The native ARM64 job verifies the [Arch Linux ARM archive](https://archlinuxarm.org/about/downloads) against the pinned distribution key before importing it into Docker. If Deno is missing it builds [deno-bin](../packaging/arch/deno-bin/PKGBUILD) from the checksummed upstream runtime. Both builds test installation, upgrades and removal. The Wayland suite runs on x86_64.
 
-Only a pushed version tag matching Meson can create a draft after all three jobs pass. The draft job alone has write access. It compares the build inputs across architectures, verifies both checksums and attaches the two packages, `SHA256SUMS`, original `PKGBUILD`, `SRCINFO` and matching source archive. A retry adds missing files to an existing draft and refuses to replace different bytes or modify a published release.
+Only a pushed version tag matching Meson can create a draft after both Arch jobs and the Wayland tests pass. The draft job alone has write access. It compares the build inputs across architectures, verifies both checksums and attaches the two packages, `SHA256SUMS`, original `PKGBUILD`, `SRCINFO` and matching source archive. A retry adds missing files to an existing draft and refuses to replace different bytes or modify a published release.
 
 ### Updating the reviewed nightly
 
@@ -60,7 +60,7 @@ python packaging/prepare-extractor-feed.py VERSION /path/to/assets /path/to/extr
 
 The script verifies the upstream signature, zipapp checksum, reported version, and presence of the EJS solver. Commit and push `yt-dlp.json` to `extractor-updates`. Clients trust the upstream key packaged in `helpers/music/yt-dlp-signing-key.gpg` with fingerprint `AC0CBBE6848D6A873464AF4E57CF65933B5A7581`. Review any upstream key change before shipping a replacement. When updating the packaged fallback for an app release, carry the preceding reviewed version and checksum into `previous`.
 
-While the repository is private, anonymous feed checks cannot read the branch. The app can still use the packaged manifest and verified cached versions. Keep repository credentials out of the app.
+The public feed must remain readable without credentials. If it is unavailable, the app can still use the packaged manifest and verified cached versions.
 
 ## Library upgrades
 

@@ -1,0 +1,14 @@
+# Anthology developer documentation
+
+For installation and everyday use, see the [Anthology Wiki](https://github.com/anthology-app/desktop/wiki/Home). Maintain those pages in the separate wiki repository.
+
+| Task | Reference |
+| --- | --- |
+| Build, run and test the app | [Development](development.md) |
+| Find the code for a feature | [Architecture and source layout](implementation-plan.md) |
+| Change extraction or browsing | [Helper protocol](helper-protocol.md) |
+| Work on Android sync | [Desktop sync](sync.md) and [shared protocol](../shared/protocol-v1.md) |
+| Update icons | [Icon design](icon-design.md) |
+| Profile the app | [Browsing](browse-measurement.md), [storage](storage-measurement.md) and [playback](playback-measurement.json) |
+| Package the app | [Arch Linux](packaging.md) and [Flatpak](flatpak.md) |
+| Prepare an Arch release | [Release maintenance](releasing.md) |

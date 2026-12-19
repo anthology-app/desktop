@@ -7,9 +7,9 @@
 <p align="center">Watch YouTube and listen to YouTube Music in one native Linux app. No account required.</p>
 
 <p align="center">
-  <a href="docs/guide/Installation.md">Installation</a> ·
-  <a href="docs/guide/Home.md">User guide</a> ·
-  <a href="docs/development.md">Developer docs</a> ·
+  <a href="https://github.com/anthology-app/desktop/wiki/Installation">Installation</a> ·
+  <a href="https://github.com/anthology-app/desktop/wiki/Home">User guide</a> ·
+  <a href="docs/README.md">Developer docs</a> ·
   <a href="https://github.com/anthology-app/desktop/issues">Issue tracker</a> ·
   <a href="LICENSE">GPL-3.0-only</a>
 </p>
@@ -38,18 +38,18 @@
 - Use keyboard shortcuts, a compact player, and light or dark themes.
 
 Your library and history stay on your device by default. Anthology has no telemetry
-and does not import browser cookies. See [privacy and local data](docs/guide/Settings-and-Local-Data.md)
+and does not import browser cookies. See [privacy and local data](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data)
 for network settings, optional services, and storage controls.
 
 ## Installation
 
 Get the Arch Linux package from [GitHub Releases](https://github.com/anthology-app/desktop/releases)
-or [build from source](docs/development.md). Follow the [installation guide](docs/guide/Installation.md)
+or [build from source](docs/development.md). Follow the [installation guide](https://github.com/anthology-app/desktop/wiki/Installation)
 to verify the download and install it with pacman.
 
 ## Development
 
-Anthology uses Vala, GTK 4, and libadwaita. See the [source layout](docs/implementation-plan.md),
+Anthology uses Vala, GTK 4, and libadwaita. See the [source layout](docs/implementation-plan.md), [Flatpak builds](docs/flatpak.md),
 [packaging guide](docs/packaging.md), and [release checklist](docs/releasing.md).
 OpenAI Codex has assisted with implementation, documentation, and testing.
 

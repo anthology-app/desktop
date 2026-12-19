@@ -1,6 +1,6 @@
 # Implementation reference
 
-Current features and installation are summarized in the [README](../README.md); user-facing controls and defaults belong in the [user guide](guide/Home.md). This reference covers source responsibilities, contracts to preserve, and remaining validation.
+Current features and installation are summarized in the [README](../README.md); user-facing controls and defaults belong in the [user guide](https://github.com/anthology-app/desktop/wiki/Home). This reference covers source responsibilities, contracts to preserve, and remaining validation.
 
 ## Source layout
 

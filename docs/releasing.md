@@ -2,9 +2,11 @@
 
 Anthology app versions come from `meson.build`. GitHub Actions runs package and Wayland checks on main. A matching version tag also prepares a draft on GitHub Releases.
 
+The [user guide](https://github.com/anthology-app/desktop/wiki/Home) is maintained in the separate GitHub Wiki repository. Update it directly when behavior changes. Keep Flatpak bundles in CI only.
+
 ## Prepare and validate
 
-1. Compare the changes since the previous version tag. For the first GitHub release, review the imported snapshot and subsequent commits. Update the affected guides and [user guide](guide/Home.md) where behavior changed. Keep setup and test commands in [development](development.md), design contracts in the [implementation reference](implementation-plan.md), and packaging procedures in [native packaging](packaging.md). Preserve unrelated local edits.
+1. Compare the changes since the previous version tag. For the first GitHub release, review the imported snapshot and subsequent commits. Update the affected guides and [user guide](https://github.com/anthology-app/desktop/wiki/Home) where behavior changed. Keep setup and test commands in [development](development.md), design contracts in the [implementation reference](implementation-plan.md), and packaging procedures in [native packaging](packaging.md). Preserve unrelated local edits.
 2. Increment the Meson app version and prepend a dated development release to `data/com.vysp3r.Anthology.metainfo.xml.in`. Summarize user-visible changes in the release notes.
 3. Check the library schema in `src/storage/database.vala`. Update `packaging/test-transaction.py` when it changes, and verify migration preserves saved data. Record downgrade limitations in the packaging guide and user guide.
 4. Build and run the offline checks from the [development environment](development.md). Enable the UI suite on a desktop to check narrow and wide layouts, light/dark appearance, navigation, and startup. Live provider checks are separate and explicitly opt-in; state which checks actually ran.
@@ -43,6 +45,6 @@ git tag -a vVERSION -m "Release Anthology VERSION"
 git push origin vVERSION
 ```
 
-Wait for the x86_64, ARM64, Wayland and draft jobs to succeed. Check the draft against the tag, download both packages and verify them with `sha256sum --check SHA256SUMS` and review the attached build inputs. Replace generated notes with the user-facing summary, [installation link](guide/Installation.md) and compatibility notices. Publish only after review. GitHub locks the assets on publication. Never move a published tag to different code.
+Wait for the x86_64, ARM64, Wayland and draft jobs to succeed. Check the draft against the tag, download both packages and verify them with `sha256sum --check SHA256SUMS` and review the attached build inputs. Replace generated notes with the user-facing summary, [installation link](https://github.com/anthology-app/desktop/wiki/Installation) and compatibility notices. Publish only after review. GitHub locks the assets on publication. Never move a published tag to different code.
 
 Never run the root-only CI provisioner on a personal machine.

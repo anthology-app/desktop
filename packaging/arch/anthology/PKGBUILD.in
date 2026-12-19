@@ -62,7 +62,5 @@ package() {
     # Protobuf's npm archive omits these standalone notices.
     install -Dm644 "$srcdir/protobuf-LICENSE-2.16.0" "$pkgdir/usr/share/licenses/anthology/protobuf/LICENSE"
     install -Dm644 "$srcdir/protobuf-varint-2.16.0.ts" "$pkgdir/usr/share/licenses/anthology/protobuf/varint.ts"
-    install -Dm644 README.md "$pkgdir/usr/share/doc/anthology/README.md"
-    install -d "$pkgdir/usr/share/doc/anthology/docs"
-    cp -a --no-preserve=ownership docs/. "$pkgdir/usr/share/doc/anthology/docs/"
+    bash packaging/install-docs.sh "$pkgdir/usr/share/doc/anthology"
 }

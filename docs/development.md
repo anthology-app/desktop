@@ -25,7 +25,7 @@ Anthology uses Vala, GTK4, libadwaita, libmpv, and a local SQLite library. Pytho
 
 A C compiler, pkg-config, gettext, desktop-file-utils, FFmpeg, GnuPG, and D-Bus are also required. Offline desktop tests use `dbus-run-session`.
 
-On Arch Linux ARM (aarch64), [install Deno separately](guide/Installation.md#deno-on-arch-linux-arm) if unavailable and omit `deno` from the following command.
+On Arch Linux ARM (aarch64), [install Deno separately](https://github.com/anthology-app/desktop/wiki/Installation#deno-on-arch-linux-arm) if unavailable and omit `deno` from the following command.
 
 On an up-to-date CachyOS/Arch development machine, the native dependency packages are:
 
@@ -97,7 +97,7 @@ Any MCP client running as your desktop user can connect while the switch is on. 
 
 ## Tests
 
-Routine tests use recorded fixtures, generated media, and temporary libraries. They need no public network access, but artwork decoding, the private D-Bus session, and local HTTP/HTTPS fixtures require subprocess and loopback socket access. Test registration and timeouts live in [`tests/meson.build`](../tests/meson.build).
+Routine tests use recorded fixtures, generated media, and temporary libraries. They need no public network access, but artwork decoding, the private D-Bus session, and local HTTP/HTTPS fixtures require subprocess and loopback socket access. Test registration and timeouts live in [`tests/meson.build`](https://github.com/anthology-app/desktop/blob/main/tests/meson.build).
 
 Run `ANTHOLOGY_MCP_BENCHMARK=1 build/tests/test-mcp build/src/anthology` to measure end-to-end MCP latency. The fixture reads a 10,000-entry playlist and searches its local titles while a simulated cold provider request is pending, then measures warm responses through the shared provider cache.
 
@@ -353,4 +353,4 @@ meson compile -C build anthology-pot
 
 Keep diagnostics, fixtures, screenshots, and commits free of private URLs, stream tokens, credentials, and personal library data.
 
-See [implementation and source layout](implementation-plan.md), [helper protocol](helper-protocol.md), [icon assets](icon-design.md), [native packaging](packaging.md), and [release maintenance](releasing.md) for their respective contracts and workflows. User-facing controls and settings belong in the [user guide](guide/Home.md).
+See [implementation and source layout](implementation-plan.md), [helper protocol](helper-protocol.md), [icon assets](icon-design.md), [native packaging](packaging.md), and [release maintenance](releasing.md) for their respective contracts and workflows. User-facing controls and settings belong in the [user guide](https://github.com/anthology-app/desktop/wiki/Home).
