@@ -5,9 +5,30 @@
   <summary>Watch YouTube videos and listen to music</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
+  <developer id="com.vysp3r"><name>Vysp3r</name></developer>
   <description><p>Watch YouTube and listen to YouTube Music without an account. Keep playlists, queues, and playback history on this device.</p></description>
   <launchable type="desktop-id">com.vysp3r.Anthology.desktop</launchable>
   <url type="homepage">https://github.com/anthology-app/desktop</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Continue watching videos from Home</caption>
+      <image type="source">https://raw.githubusercontent.com/anthology-app/desktop/1985c7ef11c6ab3b093afc7a26ab19f354d570a8a6325a7943ea1948af97340c/assets/screenshots/video-home.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Find quick picks and recently played albums</caption>
+      <image type="source">https://raw.githubusercontent.com/anthology-app/desktop/1985c7ef11c6ab3b093afc7a26ab19f354d570a8a6325a7943ea1948af97340c/assets/screenshots/music-home.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Watch a video with the queue open</caption>
+      <image type="source">https://raw.githubusercontent.com/anthology-app/desktop/1985c7ef11c6ab3b093afc7a26ab19f354d570a8a6325a7943ea1948af97340c/assets/screenshots/video-player.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Manage the queue in the expanded music player</caption>
+      <image type="source">https://raw.githubusercontent.com/anthology-app/desktop/1985c7ef11c6ab3b093afc7a26ab19f354d570a8a6325a7943ea1948af97340c/assets/screenshots/music-player.png</image>
+    </screenshot>
+  </screenshots>
+  <url type="help">https://github.com/anthology-app/desktop/wiki/Home</url>
+  <url type="bugtracker">https://github.com/anthology-app/desktop/issues</url>
   <releases>
     <release version="0.2.31" date="2026-12-18" type="development">
       <description>
