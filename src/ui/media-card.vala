@@ -284,20 +284,44 @@ namespace Anthology {
         }
     }
 
-    // Square artwork must not grow into a full-width cover when a grid has
-    // only one or two results. Reuse the same bound in grids and shelves.
-    internal class MediaCardTile : Gtk.Box {
+    // Give sparse and full rows the same tile width, independent of title length.
+    internal class MediaCardTile : Gtk.Widget {
         public MediaCard card { get; private set; }
+        private int tile_width;
 
-        public MediaCardTile (MediaCard card) {
-            Object (orientation: Gtk.Orientation.VERTICAL, spacing: 0);
+        public MediaCardTile (MediaCard card, int width = 224) {
             this.card = card;
-            var clamp = new Adw.Clamp ();
-            clamp.maximum_size = clamp.tightening_threshold = 224;
-            clamp.width_request = 224;
-            clamp.vexpand = true; vexpand = card.vexpand;
-            clamp.child = card; append (clamp);
-            halign = Gtk.Align.START; hexpand = false;
+            tile_width = width;
+            halign = Gtk.Align.START;
+            hexpand = false;
+            vexpand = card.vexpand;
+            card.set_parent (this);
+        }
+
+        public override Gtk.SizeRequestMode get_request_mode () { return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH; }
+
+        public override void measure (Gtk.Orientation orientation, int for_size, out int minimum, out int natural,
+                                      out int minimum_baseline, out int natural_baseline) {
+            if (orientation == Gtk.Orientation.HORIZONTAL) {
+                minimum = natural = tile_width;
+                minimum_baseline = natural_baseline = -1;
+                return;
+            }
+            // Measure wrapped labels at the same width as the artwork, even
+            // when a scrollable parent asks for an unconstrained height.
+            int width = for_size < 0 ? tile_width : int.min (for_size, tile_width);
+            card.measure (orientation, width, out minimum, out natural, out minimum_baseline, out natural_baseline);
+        }
+
+        public override void size_allocate (int width, int height, int baseline) {
+            card.allocate (int.min (width, tile_width), height, baseline, null);
+        }
+
+        public override void snapshot (Gtk.Snapshot snapshot) { snapshot_child (card, snapshot); }
+
+        public override void dispose () {
+            if (card != null) { card.unparent (); card = null; }
+            base.dispose ();
         }
     }
 
@@ -868,11 +892,13 @@ namespace Anthology {
     public class CreatorCarousel : Gtk.Box {
         private Gtk.Box cards;
         private PageScroller paging;
+        private int tile_width;
         public signal void activated (MediaItem item);
         public signal void details_requested (MediaItem item);
 
-        public CreatorCarousel (Gtk.Box? controls_host = null, bool uniform = true) {
+        public CreatorCarousel (Gtk.Box? controls_host = null, bool uniform = true, int tile_width = 224) {
             Object (orientation: Gtk.Orientation.VERTICAL, spacing: 6);
+            this.tile_width = tile_width;
             add_css_class ("creator-carousel");
             margin_start = margin_end = 18;
             var scroll = new Gtk.ScrolledWindow ();
@@ -899,8 +925,18 @@ namespace Anthology {
             next.clicked.connect (() => {
                 paging.page (1);
             });
+            bool visibility_pending = false;
             scroll.hadjustment.changed.connect (() => {
-                controls.visible = scroll.hadjustment.upper > scroll.hadjustment.page_size;
+                // GTK updates the adjustment during allocation. Changing the
+                // heading here would invalidate it before the frame is drawn.
+                if (!visibility_pending && controls.visible != (scroll.hadjustment.upper > scroll.hadjustment.page_size)) {
+                    visibility_pending = true;
+                    Idle.add (() => {
+                        visibility_pending = false;
+                        controls.visible = scroll.hadjustment.upper > scroll.hadjustment.page_size;
+                        return Source.REMOVE;
+                    });
+                }
                 previous.sensitive = scroll.hadjustment.value > 0;
                 next.sensitive = scroll.hadjustment.value < scroll.hadjustment.upper - scroll.hadjustment.page_size;
             });
@@ -919,11 +955,11 @@ namespace Anthology {
         public MediaCard add_item (MediaItem item) {
             var card = new MediaCard (item);
             card.hexpand = false; card.vexpand = false;
-            card.width_request = 200;
+            card.width_request = int.min (200, tile_width);
             card.activated.connect (() => { activated (item); });
             card.details_requested.connect (() => { details_requested (item); });
             card.creator_requested.connect ((creator) => { details_requested (creator); });
-            cards.append (item.kind == "video" || item.kind == "live" ? (Gtk.Widget) card : new MediaCardTile (card));
+            cards.append (item.kind == "video" || item.kind == "live" ? (Gtk.Widget) card : new MediaCardTile (card, tile_width));
             return card;
         }
     }
@@ -944,11 +980,9 @@ namespace Anthology {
             grid = new Gtk.FlowBox ();
             grid.selection_mode = Gtk.SelectionMode.NONE;
             grid.homogeneous = true;
-            grid.min_children_per_line = 1; grid.max_children_per_line = 5;
-            if (kind != "video") {
-                grid.halign = Gtk.Align.START;
-                grid.max_children_per_line = 20;
-            }
+            grid.min_children_per_line = 1;
+            grid.max_children_per_line = 20;
+            grid.halign = Gtk.Align.START;
             grid.column_spacing = 12; grid.row_spacing = 16;
             grid.add_css_class ("media-grid"); grid.visible = false;
             append (grid);
@@ -1030,7 +1064,9 @@ namespace Anthology {
             var group = group_for (item.kind);
             if (as_row) { group.rows.append (card); group.rows.visible = true; }
             else {
-                group.grid.insert (group.kind == "video" ? (Gtk.Widget) card : new MediaCardTile (card), -1);
+                // A 312px tile fits three across the default Home window and
+                // one at the minimum width, including grid and page margins.
+                group.grid.insert (new MediaCardTile (card, group.kind == "video" ? 312 : 224), -1);
                 group.grid.visible = true;
             }
             count++; cards += card;

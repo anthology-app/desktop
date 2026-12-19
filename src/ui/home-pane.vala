@@ -418,7 +418,7 @@ namespace Anthology {
             if (picks.length > 0) {
                 add_heading (_("Quick Picks"));
                 var rows = new Gtk.FlowBox (); rows.homogeneous = true; rows.selection_mode = Gtk.SelectionMode.NONE;
-                rows.min_children_per_line = 1; rows.max_children_per_line = 2;
+                rows.min_children_per_line = 1; rows.max_children_per_line = 4;
                 rows.column_spacing = 12; rows.row_spacing = 4; rows.margin_start = rows.margin_end = 24;
                 rows.add_css_class ("quick-picks");
                 for (int i = 0; i < picks.length; i++) {
@@ -462,7 +462,9 @@ namespace Anthology {
             var collections = recent_collections.length > 0 ? recent_collections : saved_collections;
             if (collections.length > 0) {
                 var controls = add_heading (recent_collections.length > 0 ? _("Recently Played Collections") : _("Playlists"));
-                var shelf = new CreatorCarousel (controls, true);
+                // 176px of artwork plus the card and button padding.
+                var shelf = new CreatorCarousel (controls, true, 192);
+                shelf.add_css_class ("home-collections");
                 shelf.activated.connect ((item) => { open_item (item); });
                 shelf.details_requested.connect ((item) => { details_requested (item); });
                 foreach (var item in collections) {

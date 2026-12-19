@@ -10,6 +10,7 @@
 .library-results { background: transparent; }
 .browse-results, .browse-results > row { background: transparent; }
 .browse-results > row { padding: 0; }
+.home-collections .media-card { min-width: 160px; }
 .library-creators .media-card { min-width: 128px; }
 .media-grid flowboxchild { padding: 4px; border-radius: 14px; }
 .browse-results > row:hover,

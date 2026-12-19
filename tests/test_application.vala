@@ -1234,6 +1234,30 @@ private async void exercise_card_sizing () throws Error {
         }
         saved.stop ();
     }
+    var videos = new MediaCollection ();
+    for (int i = 0; i < 12; i++) {
+        videos.add_item (new MediaItem ("video-%d".printf (i), "video",
+            i == 0 ? "Short" : "A longer video title that wraps onto a second line"));
+    }
+    var viewport = new Gtk.ScrolledWindow ();
+    viewport.hscrollbar_policy = Gtk.PolicyType.NEVER;
+    viewport.child = videos; host.child = viewport;
+    foreach (int width in new int[] {360, 1020, 2300}) {
+        host.set_default_size (width, 800); host.present (); yield delay ();
+        int columns = 0;
+        float first_y = -1;
+        foreach (var card in mapped_grid_cards (videos)) {
+            Graphene.Rect bounds;
+            assert (card.compute_bounds (videos, out bounds));
+            if (columns == 0) first_y = bounds.origin.y;
+            if (bounds.origin.y == first_y) columns++;
+            int thumbnail = find_css_widget (card, "artwork", true).get_width ();
+            assert (thumbnail >= 280 && thumbnail <= 320);
+            assert (card.options.grab_focus ());
+        }
+        assert (viewport.hadjustment.upper <= viewport.hadjustment.page_size + 1);
+        assert (columns >= (viewport.get_width () >= 2200 ? 6 : viewport.get_width () >= 1020 ? 3 : 1));
+    }
     Adw.StyleManager.get_default ().color_scheme = Adw.ColorScheme.FORCE_LIGHT;
     host.destroy (); yield library.close ();
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
@@ -1424,6 +1448,7 @@ private async void exercise_video_home (Adw.Application app) throws Error {
     assert (unfinished.get_parent ().get_next_sibling () == replays.get_parent ());
     assert (find_card (partial_collection).item.id == "aaaaaaaaaaa");
     assert (find_card (replays.get_next_sibling ()).item.id == "bbbbbbbbbbb");
+    assert (find_css_widget (replays.get_next_sibling (), "artwork", true).get_width () <= 320);
     Graphene.Rect partial_bounds, replay_bounds;
     assert (find_card (partial_collection).compute_bounds (home, out partial_bounds));
     assert (replays.compute_bounds (home, out replay_bounds));
@@ -3000,7 +3025,8 @@ private async void exercise_music_home (Adw.Application app) throws Error {
     assert (home_heading (home, "Discover Something New") != null);
     var collection_shelf = home_heading (home, "Recently Played Collections").get_next_sibling ();
     assert (find_card (collection_shelf, "album").get_width () == find_card (collection_shelf, "playlist").get_width ());
-    assert (find_card (collection_shelf, "album").get_width () <= 320);
+    int cover_width = find_css_widget (find_card (collection_shelf, "album"), "artwork", true).get_width ();
+    assert (cover_width >= 160 && cover_width <= 180);
     assert_carousel_content (collection_shelf, mapped_scroll (collection_shelf));
     var quick = find_css_widget (home, "quick-picks", true);
     assert (quick != null);
