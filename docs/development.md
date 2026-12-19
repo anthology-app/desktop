@@ -21,7 +21,7 @@ Anthology uses Vala, GTK4, libadwaita, libmpv, and a local SQLite library. Pytho
 | Deno | 2.9.8 or newer within 2.x |
 | YouTube.js | 18.3.0, locked with its npm dependencies in `deno.lock` |
 | ytmusicapi | 1.12.3 |
-| yt-dlp / EJS | Reviewed nightly with bundled EJS, downloaded by Anthology during optional welcome setup or first extraction |
+| yt-dlp / EJS | Reviewed nightly with bundled EJS, downloaded during optional welcome setup or first extraction on native builds, bundled in [Flatpak builds](flatpak.md) |
 
 A C compiler, pkg-config, gettext, desktop-file-utils, FFmpeg, GnuPG, and D-Bus are also required. Offline desktop tests use `dbus-run-session`.
 

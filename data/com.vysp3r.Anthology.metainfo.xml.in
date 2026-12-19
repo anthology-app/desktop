@@ -8,6 +8,7 @@
   <developer id="com.vysp3r"><name>Vysp3r</name></developer>
   <description>
     <p>Watch YouTube and listen to YouTube Music without an account. Keep playlists, queues, and playback history on this device.</p>
+    <p>Follow channels and artists, resume videos from Home, and save videos and music for offline playback. You can also sync your library with a paired Android device over a local network or VPN.</p>
     <p>Skip sponsored segments with SponsorBlock, use alternative titles and thumbnails with DeArrow, or see estimated dislike counts with Return YouTube Dislike. These services are off by default.</p>
   </description>
   <launchable type="desktop-id">com.vysp3r.Anthology.desktop</launchable>
@@ -33,6 +34,15 @@
   <url type="help">https://github.com/anthology-app/desktop/wiki/Home</url>
   <url type="bugtracker">https://github.com/anthology-app/desktop/issues</url>
   <releases>
+    <release version="0.2.32" date="2026-12-19" type="development">
+      <description>
+        <ul>
+          <li>See more videos and albums on Home, with up to four columns of Quick Picks on wide screens</li>
+          <li>See icons for mixes, sync, and verified creators even when your icon theme lacks them</li>
+          <li>Install Anthology on Arch Linux ARM with a native aarch64 package</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.31" date="2026-12-18" type="development">
       <description>
         <ul>
