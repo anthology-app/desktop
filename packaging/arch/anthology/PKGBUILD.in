@@ -9,7 +9,7 @@ depends=('glib2' 'json-glib' 'sqlite' 'gtk4>=4.12' 'libadwaita>=1.5' 'libsoup3' 
          'mpv>=0.41' 'libepoxy' 'python>=3.14' 'python<3.15'
          'deno>=2.9.8' 'deno<3' 'ffmpeg' 'python-mutagen' 'gnupg')
 makedepends=('vala' 'meson' 'ninja' 'pkgconf' 'gcc' 'gettext' 'desktop-file-utils' 'python-pip' 'dbus')
-options=('!debug')
+options=('!debug' '!lto')
 source=("anthology-$pkgver.tar.gz"
         'protobuf-LICENSE-2.16.0::https://raw.githubusercontent.com/bufbuild/protobuf-es/v2.16.0/LICENSE'
         'protobuf-varint-2.16.0.ts::https://raw.githubusercontent.com/bufbuild/protobuf-es/v2.16.0/packages/protobuf/src/wire/varint.ts'

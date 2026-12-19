@@ -2,6 +2,8 @@
 # Run as root inside a disposable Arch/CachyOS container, never on a workstation.
 set -euo pipefail
 test "$(id -u)" = 0
+# Arch Linux ARM may default to xz. Use one release format on both targets.
+export PKGEXT=.pkg.tar.zst
 # The ephemeral host executor creates private parent directories. Allow the
 # unprivileged makepkg user to traverse this disposable job workspace.
 chmod 0755 "$PWD" "$(dirname "$PWD")"
