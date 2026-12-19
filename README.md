@@ -31,18 +31,18 @@
 
 ## Features
 
-- Browse channels, follow artists, and keep video and music subscriptions separate.
-- Queue videos and songs, resume playback, and control audio from your desktop.
+- Watch videos and listen to music without a Google account.
+- Keep your library and history local, with no telemetry or browser cookie imports.
+- Browse channels, follow artists, and manage separate video and music subscriptions.
+- Queue videos and songs, resume playback, and use desktop media controls.
 - Save playlists, download videos, and cache music for offline listening.
 - Back up your library or sync it with paired Android devices over a LAN or VPN.
+- Skip sponsored segments with **SponsorBlock**.
+- Replace clickbait titles and thumbnails with **DeArrow**.
+- View estimated dislike counts with **Return YouTube Dislike**.
 - Use keyboard shortcuts, a compact player, and light or dark themes.
 
-[Optional community services](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data#optional-community-services) are off by default.
-Enable **SponsorBlock** to skip sponsored segments, **DeArrow** to replace clickbait titles and thumbnails,
-or **Return YouTube Dislike** to see estimated dislike counts.
-
-No account is required. Your library and history stay on your device by default.
-Anthology has no telemetry and does not import browser cookies. See [privacy and local data](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data).
+<sub>Community integrations are disabled by default. See <a href="https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data">Privacy and local data</a>.</sub>
 
 ## License
 
