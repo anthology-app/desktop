@@ -41,7 +41,7 @@ Your library stays on your device by default: subscriptions, follows, playlists,
 
 ## Installation
 
-Download the x86_64 Arch Linux or CachyOS package and `SHA256SUMS` from [GitHub Releases](https://github.com/anthology-app/desktop/releases) when available. Follow the [installation guide](docs/guide/Installation.md) to verify and install the package or [build from source](docs/development.md).
+Download the x86_64 Arch Linux package and `SHA256SUMS` from [GitHub Releases](https://github.com/anthology-app/desktop/releases) when available. Follow the [installation guide](docs/guide/Installation.md) to verify and install the package or [build from source](docs/development.md).
 
 Launch **Anthology** from your application menu or run `anthology`. The welcome guide offers to download yt-dlp. You can close the guide at any time and let Anthology download it when playback or a download first needs it. Anthology gets later yt-dlp updates in the background. Press **F1** for help with setup, playback, and shortcuts. [Native packaging](docs/packaging.md)
 
