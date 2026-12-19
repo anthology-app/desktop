@@ -444,12 +444,12 @@ namespace Anthology {
                 mixes.add_css_class ("home-mixes");
                 if (favorites.length > 0) {
                     var tracks = favorites;
-                    var button = mix_button (_("Favorites Mix"), _("Shuffle your liked songs"), "emblem-favorite-symbolic");
+                    var button = mix_button (_("Favorites Mix"), _("Shuffle your liked songs"), "anthology-favorite-symbolic");
                     button.clicked.connect (() => { play_collection_requested (tracks, true); }); mixes.insert (button, -1);
                 }
                 if (discovery.length > 0) {
                     var tracks = discovery;
-                    var button = mix_button (_("Discovery Mix"), _("Songs you haven’t played yet"), "compass-symbolic");
+                    var button = mix_button (_("Discovery Mix"), _("Songs you haven’t played yet"), "anthology-discover-symbolic");
                     button.clicked.connect (() => { play_collection_requested (tracks, true); }); mixes.insert (button, -1);
                 }
                 if (picks.length > 0) {
@@ -503,7 +503,7 @@ namespace Anthology {
         private Gtk.Button mix_button (string title, string subtitle, string icon_name) {
             var button = new Gtk.Button (); button.add_css_class ("home-mix");
             var box = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 12);
-            var icon = new Gtk.Image.from_icon_name (icon_name); icon.pixel_size = 28; box.append (icon);
+            var icon = new Gtk.Image.from_icon_name (icon_name); icon.pixel_size = 24; box.append (icon);
             var labels = new Gtk.Box (Gtk.Orientation.VERTICAL, 4); labels.hexpand = true;
             var heading = new Gtk.Label (title); heading.xalign = 0; heading.add_css_class ("heading"); labels.append (heading);
             var detail = new Gtk.Label (subtitle); detail.xalign = 0; detail.ellipsize = Pango.EllipsizeMode.END;

@@ -30,7 +30,7 @@ namespace Anthology {
         public SyncPreferencesPage (SyncHost host, string[]? detected_addresses = null) {
             this.host = host;
             this.detected_addresses = detected_addresses;
-            name = "sync"; title = _("Sync"); icon_name = "emblem-synchronizing-symbolic";
+            name = "sync"; title = _("Sync"); icon_name = "anthology-sync-symbolic";
             var setup = new Adw.PreferencesGroup (); setup.title = _("Sync With Android");
             setup.description = _("Keep Anthology running to sync over the local network or VPN");
             enabled_row = new Adw.SwitchRow (); enabled_row.title = _("Enable Sync"); enabled_row.use_markup = false; setup.add (enabled_row);

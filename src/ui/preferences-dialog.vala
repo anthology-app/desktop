@@ -195,7 +195,7 @@ namespace Anthology {
             if (downloads != null) for (uint i = 0; i < HEIGHTS.length; i++) if (HEIGHTS[i] == downloads.height) quality.selected = i;
             quality.notify["selected"].connect (() => { if (!updating && !working) save_quality.begin (); });
             downloads_group.add (quality);
-            var verify = action_row (_("Verify Downloaded Files"), _("Find missing or changed files"), "emblem-ok-symbolic");
+            var verify = action_row (_("Verify Downloaded Files"), _("Find missing or changed files"), "anthology-verified-symbolic");
             verify.activated.connect (() => { verify_downloads.begin (); });
             downloads_group.add (verify);
             operation_row = new Adw.ActionRow (); operation_row.title = _("Download Operation");

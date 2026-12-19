@@ -18,3 +18,9 @@ rsvg-convert --width=32 --height=32 \
 ```
 
 Meson installs all three assets. GResources embeds the full-color/symbolic SVGs and the tray PNG for checkout and installed builds. The README displays the scalable source directly. Review the artwork at 16/32/64/128 pixels against light and dark backgrounds after changing it, and regenerate the tray PNG to keep the desktop identity consistent.
+
+## Interface icons
+
+Use Adwaita symbolic icons where available. Anthology embeds its own action icons in `data/anthology.gresource.xml` from `data/icons/hicolor/scalable/actions/`. Give new app-specific icons an `anthology-` prefix and a `-symbolic.svg` suffix. Draw monochrome paths on a 16×16 canvas. Use transparent cutouts for details so GTK can recolor them in both themes.
+
+The UI test `symbolic icons resolve in Adwaita` checks the icon names in Vala and GtkBuilder files. Also inspect the rendered icons at their actual size in both themes. A valid name alone cannot catch filled-in shapes or poor contrast.
