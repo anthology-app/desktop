@@ -50,7 +50,7 @@ Page changes and revealers share 180 ms transitions. Shelf paging uses an interr
 
 ## Remaining validation
 
-- Hands-on application validation on a fresh CachyOS VM, including installation and a signed full-system upgrade. Disposable Arch CI covers package installation and upgrade, migration, tamper rejection, and removal that preserves user data.
+- Hands-on application validation on a fresh Arch Linux VM, including installation and a signed full-system upgrade. Disposable Arch CI covers package installation and upgrade, migration, tamper rejection, and removal that preserves user data.
 - Physical keyboard, screen-reader, touchscreen holds/edge swipes, suspend/resume, audio-device changes, and real network-outage checks. Fixture/lifecycle tests do not establish these hardware behaviors.
 - Public-caption availability and hardware decoding on target systems. Provider checks are explicitly opt-in and can change as public services and content change.
 - Resource measurements beyond the empty-library idle/shutdown probe; do not treat that probe as a playback or download benchmark.

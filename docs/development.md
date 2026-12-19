@@ -27,7 +27,7 @@ A C compiler, pkg-config, gettext, desktop-file-utils, FFmpeg, GnuPG, and D-Bus 
 
 On Arch Linux ARM (aarch64), [install Deno separately](https://github.com/anthology-app/desktop/wiki/Installation#deno-on-arch-linux-arm) if unavailable and omit `deno` from the following command.
 
-On an up-to-date CachyOS/Arch development machine, the native dependency packages are:
+On an up-to-date Arch Linux system, install the native build dependencies with the following command.
 
 ```bash
 sudo pacman -Syu --needed base-devel git vala meson ninja pkgconf glib2 json-glib sqlite \

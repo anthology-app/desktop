@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run as root inside a disposable Arch/CachyOS container, never on a workstation.
+# Run as root inside a disposable Arch Linux container, never on a workstation.
 set -euo pipefail
 test "$(id -u)" = 0
 # Arch Linux ARM may default to xz. Use one release format on both targets.
