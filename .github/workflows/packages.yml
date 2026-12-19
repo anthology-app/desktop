@@ -125,13 +125,14 @@ jobs:
       - name: Install Flatpak Builder and GNOME
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak
+          sudo apt-get install -y flatpak flatpak-builder
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive flathub org.flatpak.Builder org.gnome.Platform//51 org.gnome.Sdk//51
+          flatpak install --user --noninteractive flathub org.gnome.Platform//51 org.gnome.Sdk//51
       - name: Build and verify the Flatpak
         run: |
           test "$(flatpak --default-arch)" = "${{ matrix.arch }}"
-          bash packaging/flatpak/build.sh
+          flatpak info --user org.gnome.Sdk//51
+          dbus-run-session -- bash packaging/flatpak/build.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flatpak-${{ matrix.arch }}
