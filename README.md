@@ -41,18 +41,6 @@ Your library and history stay on your device by default. Anthology has no teleme
 and does not import browser cookies. See [privacy and local data](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data)
 for network settings, optional services, and storage controls.
 
-## Installation
-
-Get the Arch Linux package from [GitHub Releases](https://github.com/anthology-app/desktop/releases)
-or [build from source](docs/development.md). Follow the [installation guide](https://github.com/anthology-app/desktop/wiki/Installation)
-to verify the download and install it with pacman.
-
-## Development
-
-Anthology uses Vala, GTK 4, and libadwaita. See the [source layout](docs/implementation-plan.md), [Flatpak builds](docs/flatpak.md),
-[packaging guide](docs/packaging.md), and [release checklist](docs/releasing.md).
-OpenAI Codex has assisted with implementation, documentation, and testing.
-
 ## License
 
 [GNU GPL version 3 only](LICENSE). Bundled dependencies retain their upstream licenses and notices. The player shows the [Spring thumbnail](https://www.youtube.com/watch?v=WhWc3b3KhnY) by Blender Animation Studio ([CC BY 4.0](https://studio.blender.org/projects/spring/pages/about/)). Other thumbnails and album covers belong to their respective creators.
