@@ -14,6 +14,20 @@
   <a href="LICENSE">GPL-3.0-only</a>
 </p>
 
+<table>
+  <tr><th colspan="2">Video playback</th></tr>
+  <tr>
+    <td colspan="2"><img src="assets/screenshots/playback.png" alt="Video player with the queue and suggestions beside a mountain landscape" width="100%"></td>
+  </tr>
+  <tr><th width="50%">Music</th><th width="50%">Library</th></tr>
+  <tr>
+    <td><img src="assets/screenshots/music.png" alt="Music home with quick picks, mixes, and recently played collections" width="100%"></td>
+    <td><img src="assets/screenshots/library.png" alt="Liked videos with search and sorting controls in dark mode" width="100%"></td>
+  </tr>
+</table>
+
+<sub>Screenshots use fictional titles and original demo artwork.</sub>
+
 ## Features
 
 - Browse channels, follow artists, and keep video and music subscriptions separate.
