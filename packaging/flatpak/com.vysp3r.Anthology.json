@@ -145,13 +145,13 @@
       "build-commands": [
         "pip3 install --no-index --no-deps --no-compile --prefix=/app *.whl",
         "install -Dm755 yt-dlp /app/bin/yt-dlp",
-        "test \"$(yt-dlp --ignore-config --no-plugin-dirs --version)\" = \"2026.12.17.232812\""
+        "test \"$(yt-dlp --ignore-config --no-plugin-dirs --version)\" = \"2026.12.18.232715\""
       ],
       "sources": [
         {
           "type": "file",
-          "url": "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/2026.12.17.232812/yt-dlp",
-          "sha256": "9a7164c1e50339e2a4ff64a779fed67102afb1a3eea2e0be38cb2c6cdaf11ae3"
+          "url": "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/2026.12.18.232715/yt-dlp",
+          "sha256": "b43bcfe4fd430f7439fb9ad2bc01d5d0ea70846683166c22a9ccf5603f880d3b"
         },
         {
           "type": "file",
