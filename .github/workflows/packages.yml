@@ -1,13 +1,15 @@
-name: Native packages
+name: Desktop CI
 on:
   push:
     branches: [main]
     tags: ['v[0-9]*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
-  group: native-packages-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+  group: desktop-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
@@ -18,6 +20,7 @@ defaults:
 
 jobs:
   build:
+    name: Arch Linux (x86_64)
     runs-on: ubuntu-latest
     timeout-minutes: 75
     container:
@@ -52,6 +55,7 @@ jobs:
           if-no-files-found: error
 
   arm64:
+    name: Arch Linux ARM (aarch64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     steps:
@@ -67,6 +71,7 @@ jobs:
           if-no-files-found: error
 
   wayland:
+    name: Wayland UI tests
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -101,7 +106,41 @@ jobs:
             bash packaging/ci/wayland.sh meson test -C "$ui_build" --no-rebuild --suite ui --print-errorlogs
           ' bash "$ui_source"
 
+  flatpak:
+    name: Flatpak (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install Flatpak Builder and GNOME
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.flatpak.Builder org.gnome.Platform//51 org.gnome.Sdk//51
+      - name: Build and verify the Flatpak
+        run: |
+          test "$(flatpak --default-arch)" = "${{ matrix.arch }}"
+          bash packaging/flatpak/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: build-flatpak/*.flatpak
+          if-no-files-found: error
+          retention-days: 7
+
   release-draft:
+    name: Prepare release draft
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, arm64, wayland]
     runs-on: ubuntu-latest
