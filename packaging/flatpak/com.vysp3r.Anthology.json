@@ -29,6 +29,7 @@
       "buildsystem": "cmake-ninja",
       "config-opts": [
         "-DBUILD_SHARED_LIBS=ON",
+        "-DCMAKE_INSTALL_LIBDIR=lib",
         "-DWITH_TOOLS=OFF",
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
       ],
@@ -58,6 +59,7 @@
       "name": "libplacebo",
       "buildsystem": "meson",
       "config-opts": [
+        "--libdir=lib",
         "-Ddemos=false",
         "-Dopengl=enabled",
         "-Dvulkan=disabled"
@@ -86,6 +88,7 @@
       "name": "mpv",
       "buildsystem": "meson",
       "config-opts": [
+        "--libdir=lib",
         "-Dlibmpv=true",
         "-Dcplayer=false",
         "-Dbuild-date=false",
