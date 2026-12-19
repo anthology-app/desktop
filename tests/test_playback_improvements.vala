@@ -243,12 +243,16 @@ private async void recovery_checks () throws Error {
     calls = provider.calls;
     yield c.play_pause ();
     assert (!c.loaded && provider.calls == calls);
-    player.failed ();
-    yield wait_ms (1100);
-    assert (provider.calls == calls + 1);
-    player.failed ();
-    yield wait_ms (3100);
-    assert (provider.calls == calls + 2);
+    // A provider call can precede the deferred backend load. Wait for each
+    // retry to reach the player before simulating another interruption.
+    for (int attempt = 1; attempt <= 2; attempt++) {
+        int loads = player.loads;
+        int64 started = get_monotonic_time ();
+        player.failed ();
+        for (int i = 0; i < 500 && (player.loads == loads || c.busy); i++) yield wait_ms ();
+        assert (player.loads == loads + 1 && !c.busy && provider.calls == calls + attempt);
+        assert (get_monotonic_time () - started >= (attempt == 1 ? 1 : 3) * TimeSpan.SECOND);
+    }
     player.failed ();
     yield wait_ms (1100);
     assert (provider.calls == calls + 2); // Three automatic attempts per interruption.
