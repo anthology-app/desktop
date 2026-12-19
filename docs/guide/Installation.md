@@ -2,7 +2,27 @@
 
 ### Native packages
 
-For x86_64 Arch Linux or CachyOS, download the Anthology `.pkg.tar.zst` and `SHA256SUMS` from the same [GitHub release](https://github.com/anthology-app/desktop/releases). If no package is available, [build from source](../development.md). While the project is private, sign in with an account that has repository access.
+Run `uname -m` and download the matching package and `SHA256SUMS` from the same [GitHub release](https://github.com/anthology-app/desktop/releases).
+
+| System | Package suffix |
+| --- | --- |
+| Arch Linux or CachyOS on Intel or AMD | `-x86_64.pkg.tar.zst` |
+| Arch Linux ARM on 64-bit ARM | `-aarch64.pkg.tar.zst` |
+
+If a package is unavailable, [build from source](../development.md). While the project is private, sign in with an account that has repository access.
+
+#### Deno on Arch Linux ARM
+
+Anthology needs Deno 2.9.8 or newer in the 2.x series. If your repositories provide it, pacman can install it with Anthology. Otherwise, download the matching `anthology-VERSION.tar.gz` source archive from the release and extract it. Install `base-devel`, then run the following from the extracted source directory as a regular user. Review the [Deno recipe](../../packaging/arch/deno-bin/PKGBUILD) before building.
+
+```bash
+sudo pacman -Syu --needed base-devel
+(cd packaging/arch/deno-bin && makepkg -si)
+```
+
+This installs the upstream runtime as a separate system package. Check for runtime updates when upgrading Anthology.
+
+#### Install or upgrade
 
 If you previously used the dedicated pacman repository, remove its `[anthology]` section from `/etc/pacman.conf`. Leave your installed app and local data in place.
 
@@ -10,7 +30,7 @@ Use a fresh directory containing only those two downloads. Update the system and
 
 ```bash
 sudo pacman -Syu
-sha256sum --check SHA256SUMS && sudo pacman -U ./anthology-*.pkg.tar.zst
+sha256sum --check --ignore-missing SHA256SUMS && sudo pacman -U ./anthology-*-"$(uname -m)".pkg.tar.zst
 ```
 
 Repeat these steps for each new release. Pacman installs system dependencies. The checksum checks file integrity and does not provide a package signature.

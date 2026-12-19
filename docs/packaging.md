@@ -1,6 +1,6 @@
 # Native packaging
 
-Anthology distributes x86_64 Arch packages through [GitHub Releases](https://github.com/anthology-app/desktop/releases). See [installation](guide/Installation.md), [release maintenance](releasing.md) and [GitHub Actions](https://github.com/anthology-app/desktop/actions).
+Anthology distributes x86_64 and aarch64 Arch packages through [GitHub Releases](https://github.com/anthology-app/desktop/releases). See [installation](guide/Installation.md), [release maintenance](releasing.md) and [GitHub Actions](https://github.com/anthology-app/desktop/actions).
 
 ## Package contents
 
@@ -10,13 +10,13 @@ Anthology downloads the reviewed official yt-dlp nightly zipapp from GitHub when
 
 The welcome download prefers the latest reviewed version on the update branch. After an extraction request, Anthology can check the branch in the background at most once every six hours using its proxy settings. It uses the cached extractor while the check and any new download run. The app verifies the new version against upstream's signed checksum list and keeps one verified fallback. Background checks remove older copies once no running extractor uses them. Startup, browsing without extraction, and dependency checks leave the update feed idle.
 
-The native launchers are installed under `/usr/lib/anthology`. The video launcher uses system Deno 2.9.8 or later within 2.x, with npm and remote module resolution disabled. Deno may create removable analysis caches under `$DENO_DIR` or `$XDG_CACHE_HOME/deno`. Private Python wheels target x86_64 and CPython 3.14 and are installed under `/usr/lib/anthology/python`. A plain development `meson install` alone does not supply the packaged helper dependencies.
+The native launchers are installed under `/usr/lib/anthology`. The video launcher uses system Deno 2.9.8 or later within 2.x, with npm and remote module resolution disabled. Deno may create removable analysis caches under `$DENO_DIR` or `$XDG_CACHE_HOME/deno`. Private Python wheels are architecture independent and are installed under `/usr/lib/anthology/python`. A plain development `meson install` alone does not supply the packaged helper dependencies.
 
 After upgrading to a release with app-managed extraction, you can remove a previously installed `yt-dlp-nightly` package if you no longer use its system command. Existing system yt-dlp installations can coexist with Anthology.
 
 ## Repeatable builds
 
-Use an updated disposable Arch/CachyOS x86_64 environment with CPython 3.14. Never run `packaging/ci/build.sh` on a personal machine: it is a root-only container/VM provisioner. It creates its build user, installs the resulting packages, and runs a transaction check in a separate temporary root. The GitHub Actions workflow provisions its disposable Arch container before running it.
+Use an updated disposable Arch Linux x86_64 or Arch Linux ARM aarch64 environment with CPython 3.14. Never run `packaging/ci/build.sh` on a personal machine: it is a root-only container/VM provisioner. It creates its build user, installs the resulting packages, and runs a transaction check in a separate temporary root. The GitHub Actions workflow provisions its disposable Arch container before running it.
 
 From a clean, committed checkout:
 
@@ -44,7 +44,9 @@ The package removes Python bytecode and local pip provenance files, and retains 
 
 `.github/workflows/packages.yml` builds on main pushes, version tags and manual dispatches. Disposable Arch containers run the offline suite, installed helper checks, temporary signed pacman transaction tests and Wayland UI tests. The test signing key is disposable. Release assets are unsigned.
 
-Only a pushed version tag matching Meson can create a draft after both jobs pass. The draft job alone has write access. It checks the package checksum and attaches the package, `SHA256SUMS`, original `PKGBUILD`, `SRCINFO` and matching source archive. A retry adds missing files to an existing draft and refuses to replace different bytes or modify a published release.
+The x86_64 build uses the Arch base image. The native ARM64 job verifies the [Arch Linux ARM archive](https://archlinuxarm.org/about/downloads) against the pinned distribution key before importing it into Docker. If Deno is missing it builds [deno-bin](../packaging/arch/deno-bin/PKGBUILD) from the checksummed upstream runtime. Both builds test installation, upgrades and removal. The Wayland suite runs on x86_64.
+
+Only a pushed version tag matching Meson can create a draft after all three jobs pass. The draft job alone has write access. It compares the build inputs across architectures, verifies both checksums and attaches the two packages, `SHA256SUMS`, original `PKGBUILD`, `SRCINFO` and matching source archive. A retry adds missing files to an existing draft and refuses to replace different bytes or modify a published release.
 
 ### Updating the reviewed nightly
 

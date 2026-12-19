@@ -25,6 +25,8 @@ Anthology uses Vala, GTK4, libadwaita, libmpv, and a local SQLite library. Pytho
 
 A C compiler, pkg-config, gettext, desktop-file-utils, FFmpeg, GnuPG, and D-Bus are also required. Offline desktop tests use `dbus-run-session`.
 
+On Arch Linux ARM (aarch64), [install Deno separately](guide/Installation.md#deno-on-arch-linux-arm) if unavailable and omit `deno` from the following command.
+
 On an up-to-date CachyOS/Arch development machine, the native dependency packages are:
 
 ```bash
