@@ -893,6 +893,11 @@ namespace Anthology {
         private Gtk.Box cards;
         private PageScroller paging;
         private int tile_width;
+        private Gtk.ScrolledWindow scroll;
+        private Gtk.Box controls;
+        private Gtk.Button previous;
+        private Gtk.Button next;
+        private uint visibility_source;
         public signal void activated (MediaItem item);
         public signal void details_requested (MediaItem item);
 
@@ -901,7 +906,7 @@ namespace Anthology {
             this.tile_width = tile_width;
             add_css_class ("creator-carousel");
             margin_start = margin_end = 18;
-            var scroll = new Gtk.ScrolledWindow ();
+            scroll = new Gtk.ScrolledWindow ();
             // The header arrows provide scrolling controls without a scrollbar
             // covering the bottom edges of the cards. Touchpad scrolling and
             // scrolling focused cards into view remain available.
@@ -914,36 +919,15 @@ namespace Anthology {
             cards.margin_start = cards.margin_end = 6;
             cards.margin_top = 8; cards.margin_bottom = 14;
             scroll.child = new CarouselContent (cards);
-            var controls = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6);
+            controls = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 6);
             controls.halign = Gtk.Align.END;
-            var previous = BrowsePane.icon_button ("go-previous-symbolic", _("Previous Creators"));
-            var next = BrowsePane.icon_button ("go-next-symbolic", _("Next Creators"));
+            previous = BrowsePane.icon_button ("go-previous-symbolic", _("Previous Creators"));
+            next = BrowsePane.icon_button ("go-next-symbolic", _("Next Creators"));
             paging = new PageScroller (scroll);
-            previous.clicked.connect (() => {
-                paging.page (-1);
-            });
-            next.clicked.connect (() => {
-                paging.page (1);
-            });
-            bool visibility_pending = false;
-            scroll.hadjustment.changed.connect (() => {
-                // GTK updates the adjustment during allocation. Changing the
-                // heading here would invalidate it before the frame is drawn.
-                if (!visibility_pending && controls.visible != (scroll.hadjustment.upper > scroll.hadjustment.page_size)) {
-                    visibility_pending = true;
-                    Idle.add (() => {
-                        visibility_pending = false;
-                        controls.visible = scroll.hadjustment.upper > scroll.hadjustment.page_size;
-                        return Source.REMOVE;
-                    });
-                }
-                previous.sensitive = scroll.hadjustment.value > 0;
-                next.sensitive = scroll.hadjustment.value < scroll.hadjustment.upper - scroll.hadjustment.page_size;
-            });
-            scroll.hadjustment.value_changed.connect (() => {
-                previous.sensitive = scroll.hadjustment.value > 0;
-                next.sensitive = scroll.hadjustment.value < scroll.hadjustment.upper - scroll.hadjustment.page_size;
-            });
+            previous.clicked.connect (() => { paging.page (-1); });
+            next.clicked.connect (() => { paging.page (1); });
+            scroll.hadjustment.changed.connect (bounds_changed);
+            scroll.hadjustment.value_changed.connect (update_buttons);
             controls.append (previous); controls.append (next);
             if (controls_host != null) {
                 controls_host.append (controls);
@@ -952,12 +936,36 @@ namespace Anthology {
             append (scroll);
         }
 
+        private void bounds_changed () {
+            // The adjustment changes during allocation. Defer heading changes
+            // so they cannot invalidate the current frame.
+            var adjustment = scroll.hadjustment;
+            if (visibility_source == 0 && controls.visible != (adjustment.upper > adjustment.page_size))
+                visibility_source = Idle.add (update_visibility);
+            update_buttons ();
+        }
+
+        private bool update_visibility () {
+            visibility_source = 0;
+            controls.visible = scroll.hadjustment.upper > scroll.hadjustment.page_size;
+            return Source.REMOVE;
+        }
+
+        private void update_buttons () {
+            var adjustment = scroll.hadjustment;
+            previous.sensitive = adjustment.value > 0;
+            next.sensitive = adjustment.value < adjustment.upper - adjustment.page_size;
+        }
+
+        private void activate_card (MediaCard card) { activated (card.item); }
+        private void show_details (MediaCard card) { details_requested (card.item); }
+
         public MediaCard add_item (MediaItem item) {
             var card = new MediaCard (item);
             card.hexpand = false; card.vexpand = false;
             card.width_request = int.min (200, tile_width);
-            card.activated.connect (() => { activated (item); });
-            card.details_requested.connect (() => { details_requested (item); });
+            card.activated.connect (activate_card);
+            card.details_requested.connect (show_details);
             card.creator_requested.connect ((creator) => { details_requested (creator); });
             cards.append (item.kind == "video" || item.kind == "live" ? (Gtk.Widget) card : new MediaCardTile (card, tile_width));
             return card;

@@ -242,6 +242,8 @@ if get_option('native_app')
     dependencies: ui_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   if get_option('ui_tests')
+    carousel_tests = executable('test-carousel', files('test_carousel.vala'), dependencies: ui_dep, c_args: app_c_args)
+    test('carousel releases cards and controls', carousel_tests, suite: 'ui')
     icon_tests = executable('test-icons', files('test_icons.vala'), dependencies: ui_dep, c_args: app_c_args)
     test('symbolic icons resolve in Adwaita', icon_tests, args: [meson.project_source_root()], suite: 'ui')
     browse_tests = executable('test-browse', files('test_browse.vala'), dependencies: ui_dep, c_args: app_c_args)
