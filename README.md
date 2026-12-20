@@ -31,18 +31,38 @@
 
 ## Features
 
-- Watch videos and listen to music without a Google account.
-- Keep your library and history local, with no telemetry or browser cookie imports.
-- Browse channels, follow artists, and manage separate video and music subscriptions.
-- Queue videos and songs, resume playback, and use desktop media controls.
-- Save playlists, download videos, and cache music for offline listening.
-- Back up your library or sync it with paired Android devices over a LAN or VPN.
-- Skip sponsored segments with **SponsorBlock**.
-- Replace clickbait titles and thumbnails with **DeArrow**.
-- View estimated dislike counts with **Return YouTube Dislike**.
-- Use keyboard shortcuts, a compact player, and light or dark themes.
+Watch YouTube and listen to YouTube Music without a Google account. Anthology keeps your library and history on your device by default, with no telemetry or browser cookie imports.
 
-<sub>Community integrations are disabled by default. See <a href="https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data">Privacy and local data</a>.</sub>
+### Video and music
+
+- Search YouTube, YouTube Music, or your local library. Paste a link to open it directly.
+- Watch videos and live streams in Theater Mode, fullscreen, or a floating mini-player.
+- Adjust video quality and playback speed, turn on subtitles, jump to chapters, and read comments.
+- Start a radio station from a song, shuffle your Favorites Mix, or find new music with Discovery Mix.
+- Manage separate video and music queues, choose what plays next, and resume where you left off.
+
+### Library and offline playback
+
+- Subscribe to channels, follow artists, and pin creators and playlists to the sidebar.
+- Create and reorder your own playlists or save a public playlist and refresh it on demand.
+- Download videos, audio, or entire playlists. Cache songs automatically as you listen.
+- Back up and restore your library or [sync with Android](https://github.com/anthology-app/desktop/wiki/Sync-with-Android) over a local network or VPN.
+
+### Desktop and privacy
+
+- Use [keyboard shortcuts](https://github.com/anthology-app/desktop/wiki/Desktop-Controls#keyboard-shortcuts), desktop media controls, and light or dark themes.
+- Keep playback and downloads running in the system tray on supported desktops.
+- Pause or clear search and playback history independently. Live YouTube suggestions are off by default.
+- Configure an HTTP proxy or use your system’s network settings.
+- Connect an MCP client to the optional [local MCP server](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data#local-mcp-server) to control playback and manage your library.
+
+### Optional community services
+
+These services are off by default. See [what each service receives](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data#optional-community-services) before enabling it.
+
+- **SponsorBlock** skips sponsored segments and other categories you choose.
+- **DeArrow** replaces clickbait titles and thumbnails with community alternatives.
+- **Return YouTube Dislike** shows estimated dislike counts.
 
 ## License
 
