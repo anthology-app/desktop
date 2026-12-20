@@ -517,21 +517,29 @@ namespace Anthology {
                 ResultValidator.validate (work.result, operation);
                 if (work.result.get_string_member ("id") != value)
                     throw new HelperError.PROTOCOL ("Resolved media identity does not match the requested item");
-                // Keep at most 32 resolutions for 90 seconds, and leave a
+                // Keep at most 32 resolutions for ten minutes, and leave a
                 // 30-second margin before any advertised stream expiry.
-                int64 seconds = 90;
+                int64 seconds = 600;
                 foreach (var node in work.result.get_array_member ("streams").get_elements ()) {
                     try {
                         var uri = Uri.parse (node.get_object ().get_string_member ("url"), UriFlags.NONE);
+                        bool known_expiry = false;
                         foreach (string part in (uri.get_query () ?? "").split ("&")) if (part.has_prefix ("expire=")) {
+                            known_expiry = true;
                             int64 expiry;
                             if (!int64.try_parse (part.substring (7), out expiry)) seconds = 0;
                             else seconds = int64.min (seconds, expiry - get_real_time () / 1000000 - 30);
                         }
+                        if (!known_expiry) seconds = int64.min (seconds, 90);
                     } catch (Error ignored) { seconds = 0; }
                 }
                 warm.foreach_remove ((cache_key, entry) => { return entry.until <= get_monotonic_time (); });
-                if (warm.size () >= 32) warm.remove_all ();
+                if (warm.size () >= 32) {
+                    string? earliest = null;
+                    foreach (string candidate in warm.get_keys ())
+                        if (earliest == null || warm[candidate].until < warm[earliest].until) earliest = candidate;
+                    if (earliest != null) warm.remove (earliest);
+                }
                 if (seconds > 0 && !work.result.get_boolean_member ("is_live"))
                     warm[key] = new WarmResolution (work.result, get_monotonic_time () + seconds * 1000000);
             } catch (Error e) { work.error = e; }

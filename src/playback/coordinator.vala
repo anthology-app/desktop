@@ -1,6 +1,11 @@
 namespace Anthology {
     internal delegate MediaItem[] PrepareQueueBatch (Storage.Repositories repositories) throws Error;
 
+    private class PreparedSelection : Object {
+        public Json.Object? result;
+        public Error? failure;
+    }
+
     public class PlaybackCoordinator : Object {
         public signal void changed ();
         public signal void seeked (double seconds);
@@ -105,6 +110,7 @@ namespace Anthology {
         } }
         public Storage.Library library { get; private set; }
         public string status_text { get; private set; default = ""; }
+        public bool preparing_switch { get { return loaded && busy && resolution_cancel != null; } }
         public bool can_cancel_opening { get {
             return !closing && (opening || resolution_cancel != null || recovery_timer != 0 ||
                 (loaded && !playback_has_restart) || (!loaded && busy && startup_started != 0));
@@ -385,7 +391,12 @@ namespace Anthology {
         }
 
         private void apply_resume () {
-            if (!loaded || resume <= 0 || !backend.seekable) return;
+            if (!loaded || resume <= 0) return;
+            if (starting_at_position) {
+                resume = 0;
+                return;
+            }
+            if (!backend.seekable) return;
             double target = resume; resume = 0;
             backend.seek (target); seeked (target);
         }
@@ -510,7 +521,7 @@ namespace Anthology {
                 apply_music_removals (tracks, removed);
             }
             begin_startup ();
-            begin_native_open ();
+            begin_native_open (true);
             backend.set_media_title (current_item.title);
             resume = last_position = 0; play_recorded = false;
             awaiting_network = false; recovery_attempts = 0;
@@ -534,7 +545,9 @@ namespace Anthology {
 
         public PlaybackQueue queue (string section) { return section == "music" ? music : video; }
 
-        private void begin_native_open () {
+        private bool starting_at_position;
+        private void begin_native_open (bool handoff = false) {
+            starting_at_position = !handoff && backend.prepare_start (resume);
             load_selection = selection_generation;
             playback_has_restart = false;
             opening = true;
@@ -905,7 +918,7 @@ namespace Anthology {
             var q = queue (section);
             if (closing || index < 0 || index >= q.tracks.length) return;
             string entry = q.tracks[index].entry.id;
-            if (busy && waiting_selections == 0 && resolution_cancel != null && mode == section && q.current == entry &&
+            if (busy && !loaded && waiting_selections == 0 && resolution_cancel != null && mode == section && q.current == entry &&
                 !from_start && start_seconds == null && desired_paused == start_paused) return;
             uint64 serial = begin_selection ();
             if (busy && !(yield wait_for_selection (serial))) return;
@@ -919,13 +932,15 @@ namespace Anthology {
             begin_startup ();
             busy = true; changed ();
             try {
+                var prepared = yield prepare_switch (section, q.tracks[index].item, q.tracks[index].entry.download_job, start_paused);
+                if (serial != selection_generation || closing) throw new IOError.CANCELLED ("Selection superseded");
                 yield checkpoint (true);
                 trace_startup ("previous-position-saved");
                 loaded = false;
                 opening = false;
                 pending_end = false; pending_failure = null;
                 reset_automatic_quality ();
-                backend.stop (); // One backend; old audio stops before extraction for either mode.
+                backend.stop ();
                 mode = section;
                 q.select (index, previous);
                 var selected = q.tracks[index];
@@ -959,7 +974,7 @@ namespace Anthology {
                 apply_queue_entries (q, snapshot.entries);
                 resume = q.seconds = last_position = selected_seconds;
                 if (serial != selection_generation) throw new IOError.CANCELLED ("Selection superseded");
-                yield resolve ();
+                yield resolve (false, prepared);
             } catch (Error e) { report (e); }
             busy = false; changed ();
         }
@@ -998,6 +1013,8 @@ namespace Anthology {
             replacement.repeat_mode = single || seed != null ? "off" : current.repeat_mode;
             int selected = shuffled ? Random.int_range (0, playable.length) : 0;
             try {
+                var prepared = yield prepare_switch (section, playable[selected], download_job, start_paused);
+                if (serial != selection_generation || closing) { startup_started = 0; return; }
                 yield checkpoint (true);
                 trace_startup ("previous-position-saved");
                 yield library.run_timed ((r) => {
@@ -1046,7 +1063,7 @@ namespace Anthology {
                 rejected_cache_item = null;
                 activity_override_id = activity_override_mode = null;
                 resume = last_position = replacement.seconds;
-                if (!closing && serial == selection_generation) yield resolve ();
+                if (!closing && serial == selection_generation) yield resolve (false, prepared);
                 else startup_started = 0;
             } catch (Error e) {
                 if (committed) report (e);
@@ -1447,12 +1464,73 @@ namespace Anthology {
             yield add_playing (item, "video", 0, null, paused);
         }
 
-        private async void resolve (bool direct_audio = false) throws Error {
+        private static string operation_for (string section, MediaItem item) {
+            return item.live ? "resolve_live" : section == "music" && item.kind == "song" ? "resolve_music" : "resolve_video";
+        }
+
+        private async Json.Object request_stream (string section, MediaItem item, string operation, int height,
+                                                  bool direct_audio, bool combined, Cancellable token) throws Error {
+            var options = new Json.Object ();
+            options.set_int_member ("height", height);
+            if (combined) options.set_boolean_member ("prefer_combined", true);
+            if (direct_audio || (cache_playback && operation == "resolve_music" && music_cache.available &&
+                music_cache.enabled && music_cache.limit_songs > 0)) options.set_boolean_member ("direct_audio", true);
+            var result = yield provider.request_page (section, operation, item.id, options, token);
+            trace_startup ("helper-resolution");
+            return result;
+        }
+
+        // Keep the outgoing track and its callbacks current until extraction finishes.
+        // Checkpoint afterwards so returning resumes where the listener left off.
+        private async PreparedSelection? prepare_switch (string section, MediaItem item, string? job, bool paused) {
+            if (!loaded || mode == section || paused || backend.paused || suspended || job != null) return null;
+            var token = new Cancellable ();
+            resolution_cancel = token;
+            ulong handler = cancel.connect (() => { token.cancel (); });
+            var prepared = new PreparedSelection ();
+            status_text = _("Opening media…");
+            changed ();
+            try {
+                string operation = operation_for (section, item);
+                if (!item.live) {
+                    // Leave local verification and any fallback to the normal open path.
+                    bool saved = false;
+                    yield library.run ((r) => {
+                        var media = r.catalog.find_media (item.id);
+                        bool audio = operation == "resolve_music";
+                        saved = media != null && r.downloads.suitable_file (media.id, audio ? "audio" : "video",
+                            audio ? 0 : video_height, null) != null;
+                    }, token);
+                    if (saved) return null;
+                }
+                if (operation == "resolve_music") {
+                    if (preloader.lookup (item.id) != null) return null;
+                    if (cache_playback) {
+                        string? uri = yield music_cache.local_uri (item.id);
+                        if (uri != null) { music_cache.release_uri (uri); return null; }
+                    }
+                }
+                token.set_error_if_cancelled ();
+                int height = operation == "resolve_video" && video_height == 0 && backend.network_metered ?
+                    METERED_VIDEO_HEIGHT : video_height;
+                prepared.result = yield request_stream (section, item, operation, height, false, false, token);
+            } catch (Error e) {
+                // Commit the selection before reporting failures so Retry targets the new item.
+                prepared.failure = e;
+            } finally {
+                if (handler != 0) cancel.disconnect (handler);
+                resolution_cancel = null;
+                status_text = "";
+            }
+            return prepared;
+        }
+
+        private async void resolve (bool direct_audio = false, PreparedSelection? prepared = null) throws Error {
             cancel.set_error_if_cancelled ();
             var token = new Cancellable ();
             resolution_cancel = token;
             ulong handler = cancel.connect (() => { token.cancel (); });
-            try { yield resolve_media (direct_audio, token); }
+            try { yield resolve_media (direct_audio, token, prepared); }
             finally {
                 if (handler != 0) cancel.disconnect (handler);
                 if (resolution_cancel == token) resolution_cancel = null;
@@ -1465,7 +1543,7 @@ namespace Anthology {
             return index >= 0 ? q.tracks[index].entry.download_job : null;
         }
 
-        private async void resolve_media (bool direct_audio, Cancellable cancel) throws Error {
+        private async void resolve_media (bool direct_audio, Cancellable cancel, PreparedSelection? prepared) throws Error {
             preloader.suspend (mode == "music" ? current_item.id : null);
             status_text = _("Opening media…");
             active_download_artwork = null; download_artwork_entry = null;
@@ -1478,7 +1556,7 @@ namespace Anthology {
             remote_on_demand_video = false;
             var item = current_item;
             apply_music_normalization ();
-            string operation = item.live ? "resolve_live" : mode == "music" && item.kind == "song" ? "resolve_music" : "resolve_video";
+            string operation = operation_for (mode, item);
             active_preload = mode == "music" && operation == "resolve_music" ? preloader.lookup (item.id) : null;
             if (active_cache_uri != null) { music_cache.release_uri (active_cache_uri); active_cache_uri = null; }
             // Saved downloads are available to every backend, including videos.
@@ -1542,12 +1620,12 @@ namespace Anthology {
                 trace_startup ("music-preload-check");
             }
             remote_on_demand_video = operation == "resolve_video";
-            var options = new Json.Object (); options.set_int_member ("height", resolution_height ());
-            if (operation == "resolve_video" && recovery_attempts > 0)
-                options.set_boolean_member ("prefer_combined", true);
-            if (direct_audio || (cache_playback && operation == "resolve_music" && music_cache.available && music_cache.enabled && music_cache.limit_songs > 0)) options.set_boolean_member ("direct_audio", true);
-            var result = active_preload == null ? yield provider.request_page (mode, operation, item.id, options, cancel) : active_preload.resolution;
-            if (active_preload == null) trace_startup ("helper-resolution");
+            Json.Object result;
+            if (active_preload != null) result = active_preload.resolution;
+            else if (prepared != null && prepared.failure != null) throw prepared.failure.copy ();
+            else if (prepared != null && prepared.result != null) result = prepared.result;
+            else result = yield request_stream (mode, item, operation, resolution_height (), direct_audio,
+                operation == "resolve_video" && recovery_attempts > 0, cancel);
             cancel.set_error_if_cancelled ();
             if (result.has_member ("is_live") && result.get_boolean_member ("is_live")) remote_on_demand_video = false;
             if (result.has_member ("id") && result.get_string_member ("id") != item.id)
@@ -1633,7 +1711,7 @@ namespace Anthology {
             cancel_video_autoplay ();
             preloader.suspend ();
             preloader.forget (current_item.id);
-            provider.invalidate_resolution (current_item.live ? "resolve_live" : mode == "music" && current_item.kind == "song" ? "resolve_music" : "resolve_video", current_item.id);
+            provider.invalidate_resolution (operation_for (mode, current_item), current_item.id);
             begin_startup ();
             cancel_recovery ();
             if (!automatic) {
@@ -1988,7 +2066,7 @@ namespace Anthology {
 
         private void update_preloads () {
             MediaItem[] items = {};
-            if (loaded && mode == "music" && !suspended && music_preload > 0) {
+            if ((loaded || mode == "video") && !suspended && music_preload > 0) {
                 foreach (int index in music.upcoming (music_preload)) {
                     var track = music.tracks[index];
                     var item = track.item;
@@ -1997,7 +2075,7 @@ namespace Anthology {
                 var fallback = ready_music_fallback ();
                 if (items.length == 0 && fallback != null && fallback.kind == "song") items += fallback;
             }
-            preloader.update (items);
+            preloader.update (items, mode == "music");
         }
 
         private void update_sponsors () {
@@ -2104,13 +2182,18 @@ namespace Anthology {
 
         public void pause () { set_paused (!backend.paused); }
         public void set_paused (bool value) {
-            if (loaded && !busy && !closing && !suspended) {
-                reset_progress ();
-                desired_paused = value; backend.set_paused (value); note_playback_started (); changed ();
-                if (value) checkpoint.begin (true, false, (obj, result) => {
-                    try { checkpoint.end (result); } catch (Error e) { diagnostic (e); }
-                });
+            if (closing || suspended || !loaded) return;
+            if (busy) {
+                if (!value || !preparing_switch) return;
+                // An explicit pause must also prevent the pending item from starting.
+                begin_selection ();
+                resolution_cancel.cancel ();
             }
+            reset_progress ();
+            desired_paused = value; backend.set_paused (value); note_playback_started (); changed ();
+            if (value) checkpoint.begin (true, false, (obj, result) => {
+                try { checkpoint.end (result); } catch (Error e) { diagnostic (e); }
+            });
         }
         public void seek (double seconds) {
             if (loaded && !busy && !closing && backend.seekable && seconds.is_finite ()) {
@@ -2123,7 +2206,7 @@ namespace Anthology {
         }
 
         public async void play_pause () {
-            if (closing || busy || suspended) return;
+            if (closing || (busy && !preparing_switch) || suspended) return;
             if (loaded) { pause (); return; }
             yield play_queue (mode);
         }

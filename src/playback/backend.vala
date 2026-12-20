@@ -24,6 +24,7 @@ namespace Anthology {
         public virtual bool set_normalization (bool enabled) { return !enabled; }
         public virtual bool uses_native_network { get { return false; } }
         public virtual async void prepare_network (Json.Object? resolution, Cancellable? cancel = null) throws Error {}
+        public virtual bool prepare_start (double seconds) { return false; }
         public virtual void set_media_title (string title) {}
         public virtual bool prepare_next (string uri) { return false; }
         public virtual void clear_next () {}
@@ -265,6 +266,18 @@ namespace Anthology {
             proxy_generation = NetworkProxy.get_default ().snapshot ().generation;
             begin_load (false);
         }
+        private double next_start;
+        public override bool prepare_start (double seconds) {
+            next_start = seconds;
+            return true;
+        }
+
+        private double take_start () {
+            double start = next_start;
+            next_start = 0;
+            return live ? 0 : start;
+        }
+
         public override void set_media_title (string title) {
             // Keep titles literal: mpv expands the title template, not this value.
             command ({"set", "force-media-title", title.strip () == "" ? "Anthology" : title});
@@ -289,7 +302,7 @@ namespace Anthology {
             prepare_local_network ();
             configure_video_cache (false);
             live = false; set_paused (paused);
-            if (native.load (path, null, {}) < 0) throw new IOError.FAILED ("Cannot load saved media");
+            if (native.load (path, null, {}, take_start ()) < 0) throw new IOError.FAILED ("Cannot load saved media");
         }
 
         public override void load_cached (string uri, bool paused = false) throws Error {
@@ -297,7 +310,7 @@ namespace Anthology {
             prepare_local_network ();
             configure_video_cache (false);
             live = false; set_paused (paused);
-            if (native.load (uri, null, {}) < 0) throw new IOError.FAILED ("Cannot load cached song");
+            if (native.load (uri, null, {}, take_start ()) < 0) throw new IOError.FAILED ("Cannot load cached song");
         }
 
         // Only the synthetic playback benchmark uses this fixed loopback origin.
@@ -338,7 +351,7 @@ namespace Anthology {
             configure_video_cache (video != null && !live && prepared_video_cache_budget > 0 && !network_monitor.network_metered);
             set_paused (paused);
             begin_load (true);
-            if (native.load (video ?? audio, video == null ? null : audio, fields) < 0) {
+            if (native.load (video ?? audio, video == null ? null : audio, fields, take_start ()) < 0) {
                 native_network = false;
                 stop_video_cache_checks ();
                 throw new IOError.FAILED ("Cannot load resolved media");
@@ -352,7 +365,7 @@ namespace Anthology {
             configure_video_cache (false);
             live = false;
             set_paused (paused);
-            if (native.load (path, null, {}) < 0)
+            if (native.load (path, null, {}, take_start ()) < 0)
                 throw new IOError.FAILED ("Cannot load preloaded song");
         }
 

@@ -63,7 +63,7 @@ Video and direct music resolution use the visionOS client first, skipping unused
 
 Resolution may also return an `item` object using the normalized display fields above. Its identity must match the resolved media. This lets directly opened links acquire their public title, creator, duration and artwork without a second extraction. Only those detached display fields are persisted; stream URLs, headers and raw provider responses remain transient. An explicit link timestamp, including zero, overrides the remembered position and is applied when the backend becomes seekable; links without a timestamp retain normal resume behavior.
 
-The app reuses at most 32 non-live resolutions for up to 90 seconds in memory, with a 30-second margin before advertised URL expiration. Resolution keys include operation, canonical media ID, video height, and direct-audio selection. Concurrent identical requests share extraction while retaining independent cancellation. Retry invalidates the matching resolution. Preloaded audio can pass to foreground playback before optional copying finishes; downloads and complete local cache entries still take precedence.
+The app reuses at most 32 non-live resolutions for up to ten minutes in memory (90 seconds if any stream has no advertised expiry), with a 30-second margin before advertised URL expiration. Resolution keys include operation, canonical media ID, video height, and direct-audio selection. Concurrent identical requests share extraction while retaining independent cancellation. Retry invalidates the matching resolution. Preloaded audio can pass to foreground playback before optional copying finishes; downloads and complete local cache entries still take precedence.
 
 Failures return a structured error:
 

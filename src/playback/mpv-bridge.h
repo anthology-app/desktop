@@ -26,7 +26,7 @@ void anthology_player_release_renderer(AnthologyPlayer *player, GdkGLContext *co
 gboolean anthology_player_render(AnthologyPlayer *player, GtkGLArea *area);
 gboolean anthology_player_needs_render(AnthologyPlayer *player);
 int anthology_player_command(AnthologyPlayer *player, const char **args);
-int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers);
+int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers, double start);
 int anthology_player_configure_video_cache(AnthologyPlayer *player, gboolean enabled);
 const char *anthology_player_video_cache_directory(AnthologyPlayer *player);
 int64_t anthology_video_cache_bytes(const char *directory);

@@ -10,6 +10,16 @@ private async void delay (uint milliseconds = 160) {
     Timeout.add (milliseconds, () => { delay.callback (); return Source.REMOVE; }); yield;
 }
 
+private Gtk.Button? find_pause (Gtk.Widget widget) {
+    var button = widget as Gtk.Button;
+    if (button != null && button.icon_name == "media-playback-pause-symbolic") return button;
+    for (var child = widget.get_first_child (); child != null; child = child.get_next_sibling ()) {
+        var found = find_pause (child);
+        if (found != null) return found;
+    }
+    return null;
+}
+
 private async void exercise () throws Error {
     string directory = DirUtils.make_tmp ("anthology-seek-controls-XXXXXX");
     string path = Path.build_filename (directory, "library.sqlite3");
@@ -56,6 +66,17 @@ private async void exercise () throws Error {
     initial = player.seeks;
     yield delay ();
     assert (player.seeks == initial);
+    controls.visible = true;
+    provider.slow = true;
+    provider.response_delay_ms = 600;
+    c.add.begin (new MediaItem ("bbbbbbbbbbb", "song", "Song"), "music", true);
+    while (!provider.resolving) yield delay (5);
+    controls.refresh ();
+    var pause = find_pause (controls);
+    assert (pause != null && pause.is_sensitive () && pause.grab_focus ());
+    pause.activate ();
+    while (c.busy) yield delay (10);
+    assert (player.paused && c.loaded && c.mode == "video" && provider.cancelled);
     window.destroy ();
     yield c.close (); yield library.close ();
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);

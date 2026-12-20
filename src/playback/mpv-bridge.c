@@ -479,7 +479,7 @@ static int set_http_headers(AnthologyPlayer *player, const char **headers) {
     return status;
 }
 
-int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers) {
+int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers, double start) {
     if ((http_source(url) || http_source(audio)) && !has_network_route(player))
         return MPV_ERROR_OPTION_ERROR;
     // A failed asynchronous disable must not carry optional processing into
@@ -494,16 +494,26 @@ int anthology_player_load(AnthologyPlayer *player, const char *url, const char *
     }
     int status = set_http_headers(player, headers);
     if (status < 0) return status;
-    if (!audio) {
+    if (!audio && start <= 0) {
         const char *command[] = {"loadfile", url, "replace", NULL};
         return anthology_player_command(player, command);
     }
 
-    // Bind the audio stream to this entry. Separate asynchronous property
+    // Bind audio and the resume offset to this entry. Separate asynchronous property
     // writes can race with a load, and a global setting survives the entry.
-    char *keys[] = {"audio-files-append"};
-    mpv_node option = {.format = MPV_FORMAT_STRING, .u.string = (char *) audio};
-    mpv_node_list options = {.num = 1, .keys = keys, .values = &option};
+    char offset[G_ASCII_DTOSTR_BUF_SIZE];
+    char *keys[2];
+    mpv_node values[2];
+    mpv_node_list options = {.keys = keys, .values = values};
+    if (audio) {
+        keys[options.num] = "audio-files-append";
+        values[options.num++] = (mpv_node){.format = MPV_FORMAT_STRING, .u.string = (char *) audio};
+    }
+    if (start > 0) {
+        keys[options.num] = "start";
+        values[options.num++] = (mpv_node){.format = MPV_FORMAT_STRING,
+                                         .u.string = g_ascii_dtostr(offset, sizeof offset, start)};
+    }
     mpv_node args[] = {
         {.format = MPV_FORMAT_STRING, .u.string = "loadfile"},
         {.format = MPV_FORMAT_STRING, .u.string = (char *) url},
@@ -513,7 +523,7 @@ int anthology_player_load(AnthologyPlayer *player, const char *url, const char *
     };
     mpv_node_list command = {.num = G_N_ELEMENTS(args), .values = args};
     mpv_node node = {.format = MPV_FORMAT_NODE_ARRAY, .u.list = &command};
-    return mpv_command_node_async(player->handle, replace_file(player, TRUE), &node);
+    return mpv_command_node_async(player->handle, replace_file(player, audio != NULL), &node);
 }
 
 int anthology_player_configure_proxy(AnthologyPlayer *player, const char *uri) {
