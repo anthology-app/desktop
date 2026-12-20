@@ -344,7 +344,7 @@ namespace Anthology {
             updating = true;
             if (seek_entry != null && (seek_mode != coordinator.mode || coordinator.queue (seek_mode).current != seek_entry ||
                 !coordinator.loaded || !coordinator.backend.seekable || coordinator.busy)) cancel_seek ();
-            play.sensitive = !coordinator.busy;
+            play.sensitive = !coordinator.busy || coordinator.preparing_switch;
             if (shuffle != null) {
                 var q = coordinator.queue (coordinator.mode);
                 shuffle.active = q.shuffle; shuffle.sensitive = repeat.sensitive = !coordinator.busy;

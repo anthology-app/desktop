@@ -100,13 +100,14 @@ namespace Anthology {
             return song;
         }
 
-        public void update (MediaItem[] items) {
+        public void update (MediaItem[] items, bool fetch_missing = true) {
             if (closing) return;
-            var key = new StringBuilder ();
+            var key = new StringBuilder (fetch_missing ? "fetch:" : "retain:");
             foreach (var item in items) key.append (item.id + ":");
             if (signature == key.str) return;
             suspend ();
-            signature = key.str; wanted = items;
+            signature = key.str;
+            if (fetch_missing) wanted = items;
             foreach (string id in ready.get_keys ()) {
                 bool keep = false;
                 foreach (var item in items) if (item.id == id) keep = true;

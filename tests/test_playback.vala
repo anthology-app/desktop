@@ -43,13 +43,32 @@ private async void exercise () throws Error {
     assert (player.loads == 1 && c.loaded);
     assert (player.loaded_title == "First");
     player.seconds = 37;
-    yield c.add (new MediaItem ("bbbbbbbbbbb", "song", "Second"), "music", true);
+    provider.slow = true;
+    bool switched = false;
+    c.add.begin (new MediaItem ("bbbbbbbbbbb", "song", "Second"), "music", true, null, () => { switched = true; });
+    while (!provider.resolving && !switched) {
+        Timeout.add (1, () => { exercise.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (!switched && c.loaded && c.mode == "video" && !player.stopped);
+    player.seconds = 39;
+    while (!switched) {
+        Timeout.add (1, () => { exercise.callback (); return Source.REMOVE; }); yield;
+    }
     assert (c.mode == "music" && c.video.tracks.length == 1 && c.music.tracks.length == 1);
     assert (provider.last_operation == "resolve_music");
-    assert (c.video.seconds == 37 && player.loads == 2);
+    assert (c.video.seconds == 39 && player.loads == 2);
     assert (player.loaded_title == "Second");
-    yield c.select ("video", 0);
-    assert (player.position == 37 && c.mode == "video");
+    switched = false;
+    c.select.begin ("video", 0, false, false, null, () => { switched = true; });
+    while (!provider.resolving && !switched) {
+        Timeout.add (1, () => { exercise.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (!switched && c.loaded && c.mode == "music" && !player.stopped);
+    while (!switched) {
+        Timeout.add (1, () => { exercise.callback (); return Source.REMOVE; }); yield;
+    }
+    provider.slow = false;
+    assert (player.position == 39 && c.mode == "video");
     assert (player.loaded_title == "First");
     c.pause ();
     assert (player.paused);
@@ -119,8 +138,20 @@ private async void exercise () throws Error {
     assert (!c.busy && !c.loaded && c.video.seconds == 61);
     yield c.select ("video", 0);
     assert (player.seconds == 61);
-    // Shutdown during extraction cancels it and drains owned work before returning.
+    // Pause during a switch leaves the outgoing track paused and cancels the target.
     provider.slow = true;
+    c.add.begin (new MediaItem ("ccccccccccc", "song", "Pending"), "music", true);
+    while (!provider.resolving) {
+        Timeout.add (1, () => { exercise.callback (); return Source.REMOVE; }); yield;
+    }
+    yield c.play_pause ();
+    while (c.busy) {
+        Timeout.add (1, () => { exercise.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (provider.cancelled && player.paused && c.loaded && c.mode == "video");
+    c.pause ();
+    provider.cancelled = false;
+    // Shutdown during extraction cancels it and drains owned work before returning.
     bool selected = false;
     c.select.begin ("music", 0, false, false, null, () => { selected = true; });
     while (!provider.resolving) {
@@ -154,6 +185,14 @@ private async void exercise_media_contexts () throws Error {
     yield c.select ("music", 0); assert (provider.last_operation == "resolve_music");
     yield c.select ("video", 0); assert (provider.last_operation == "resolve_video");
     yield c.select ("music", 1); assert (provider.last_operation == "resolve_video");
+    provider.fail = true;
+    int calls = provider.calls;
+    yield c.add (new MediaItem ("ccccccccccc", "video", "Retry target"), "video", true);
+    assert (!c.loaded && c.playback_error != "" && provider.calls == calls + 1);
+    assert (c.mode == "video" && c.current_item.id == "ccccccccccc");
+    provider.fail = false;
+    yield c.retry ();
+    assert (c.loaded && c.playback_error == "" && c.current_item.id == "ccccccccccc");
     yield c.close (); yield library.close ();
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
     DirUtils.remove (directory);

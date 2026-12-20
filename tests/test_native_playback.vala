@@ -143,9 +143,13 @@ private async void seek_position () throws Error {
         assert ((events & 2) == 0);
         if ((events & 8) != 0) restarts++;
     });
+    assert (player.load (path, null, {}, 4.5) >= 0);
+    for (int i = 0; i < 200 && restarts == 0; i++) yield wait_ms (10);
+    assert (restarts > 0 && player.number ("time-pos") >= 4.4 && player.number ("time-pos") < 5.5);
+    restarts = 0;
     assert (player.load (path, null, {}) >= 0);
     for (int i = 0; i < 200 && restarts == 0; i++) yield wait_ms (10);
-    assert (restarts > 0);
+    assert (restarts > 0 && player.number ("time-pos") < 1);
     assert (player.command ({"seek", "7", "absolute+exact"}) >= 0);
     assert (player.number ("time-pos") == 7);
     assert (player.command ({"seek", "0", "absolute+exact"}) >= 0);

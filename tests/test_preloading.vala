@@ -249,6 +249,8 @@ private async void exercise_warm_resolutions () throws Error {
 
     provider = new WarmProvider (); provider.delay_ms = 0;
     for (int i = 0; i < 33; i++) yield provider.request ("music", "resolve_music", "%011d".printf (i));
+    yield provider.request ("music", "resolve_music", "00000000010");
+    assert (provider.calls == 33); // Eviction preserves unrelated resolutions.
     yield provider.request ("music", "resolve_music", "00000000000");
     assert (provider.calls == 34); // The in-memory cache stays bounded.
 }
@@ -420,8 +422,11 @@ private async void exercise () throws Error {
     yield coordinator.play_collection ({first, second, third}, "music");
     yield idle (preloader);
     assert (preloader.calls == 2 && preloader.lookup (second.id) != null && preloader.lookup (third.id) != null);
+    yield coordinator.add (new MediaItem ("vvvvvvvvvvv", "video", "Video"), "video", true);
+    yield idle (preloader);
+    assert (preloader.calls == 2 && preloader.lookup (second.id) != null && preloader.lookup (third.id) != null);
     int calls = provider.calls;
-    yield coordinator.advance (true);
+    yield coordinator.select ("music", 1);
     assert (coordinator.current_item == second && player.cached_path != null && provider.calls == calls);
     string current_path = player.cached_path;
     yield coordinator.configure_music_preload (0);
