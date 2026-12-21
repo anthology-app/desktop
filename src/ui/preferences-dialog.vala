@@ -104,6 +104,7 @@ namespace Anthology {
             var decoding_group = new Adw.PreferencesGroup (); decoding_group.title = _("Video Playback");
             hardware_decoding = new Adw.SwitchRow (); hardware_decoding.title = _("Hardware Decoding");
             hardware_decoding.subtitle = _("Use the graphics processor when available");
+            hardware_decoding.update_property (Gtk.AccessibleProperty.DESCRIPTION, hardware_decoding.subtitle, -1);
             hardware_decoding.active = coordinator.hardware_acceleration;
             hardware_decoding.notify["active"].connect (() => { if (!updating && !working) save_hardware_decoding.begin (); });
             decoding_group.add (hardware_decoding); playback_page.add (decoding_group);
@@ -412,6 +413,7 @@ namespace Anthology {
             var toggle = new Adw.SwitchRow ();
             toggle.title = _("Enable MCP Server");
             toggle.subtitle = _("Local clients can browse your library and see current playback. They may share results with a model provider.");
+            toggle.update_property (Gtk.AccessibleProperty.DESCRIPTION, toggle.subtitle, -1);
             group.add (toggle);
             server.bind_property ("enabled", toggle, "active", BindingFlags.SYNC_CREATE);
             server.bind_property ("changing", toggle, "sensitive", BindingFlags.SYNC_CREATE | BindingFlags.INVERT_BOOLEAN);
@@ -430,10 +432,12 @@ namespace Anthology {
             access_preset = new Adw.ComboRow ();
             access_preset.title = _("Client Access");
             access_preset.model = new Gtk.StringList ({_("Read Only"), _("Playback Control"), _("Full Access"), _("Custom")});
+            access_preset.use_subtitle = true;
             group.add (access_preset);
             access_options = new Adw.ExpanderRow ();
             access_options.title = _("Permissions");
             access_options.subtitle = _("Changes disconnect all clients. Reconnect to use the new permissions.");
+            access_options.update_property (Gtk.AccessibleProperty.DESCRIPTION, access_options.subtitle, -1);
             group.add (access_options);
             string[] titles = {_("Control Playback"), _("Edit Library"), _("Manage Downloads"), _("Access History")};
             string[] details = {_("Play media, change settings for playback, and edit queues"),
@@ -442,6 +446,7 @@ namespace Anthology {
             for (int i = 0; i < titles.length; i++) {
                 var row = new Adw.SwitchRow ();
                 row.title = titles[i]; row.subtitle = details[i];
+                row.update_property (Gtk.AccessibleProperty.DESCRIPTION, details[i], -1);
                 access_options.add_row (row);
                 access_switches += row;
                 row.notify["active"].connect (() => {

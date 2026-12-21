@@ -31,6 +31,7 @@ namespace Anthology {
             compatibility = new Adw.SwitchRow ();
             compatibility.title = _("Use Copy-Based Decoding");
             compatibility.subtitle = _("Try this for graphics issues. Applies until Anthology closes.");
+            compatibility.update_property (Gtk.AccessibleProperty.DESCRIPTION, compatibility.subtitle, -1);
             compatibility.active = backend is MpvBackend && ((MpvBackend) backend).copy_only;
             compatibility.notify["active"].connect (() => {
                 if (this.backend is MpvBackend) ((MpvBackend) this.backend).copy_only = compatibility.active;
@@ -54,6 +55,10 @@ namespace Anthology {
             row.use_markup = false;
             row.title = title;
             row.focusable = true;
+            row.notify["subtitle"].connect ((obj, pspec) => {
+                var entry = (Adw.ActionRow) obj;
+                entry.update_property (Gtk.AccessibleProperty.DESCRIPTION, entry.subtitle, -1);
+            });
             group.add (row);
             return row;
         }

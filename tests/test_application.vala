@@ -3784,6 +3784,18 @@ private async void exercise_mcp_preferences (Adw.Application app) throws Error {
         access.selected = 1;
         while (server.changing) yield delay (10);
         assert (server.permissions == McpServer.PLAYBACK);
+        access.selected = 3;
+        yield delay ();
+        foreach (string name in new string[] {"Control Playback", "Edit Library", "Manage Downloads", "Access History"}) {
+            var permission = find_action_row (dialog, name) as Adw.SwitchRow;
+            assert (permission != null && permission.get_mapped () && permission.grab_focus ());
+            assert (permission.active == (name == "Control Playback"));
+            assert (permission.subtitle != null && permission.subtitle != "");
+        }
+        var history = find_action_row (dialog, "Access History") as Adw.SwitchRow;
+        history.activate ();
+        for (int attempt = 0; attempt < 100 && (!history.active || server.changing); attempt++) yield delay (10);
+        assert (server.permissions == (McpServer.PLAYBACK | McpServer.HISTORY));
         access.selected = 0;
         while (server.changing) yield delay (10);
         assert (server.permissions == 0);
