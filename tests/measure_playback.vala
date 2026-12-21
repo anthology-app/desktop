@@ -24,7 +24,7 @@ private class Measurement : Object {
     public double first_frame_ms;
     public double buffering_ms;
     public int buffering_events;
-    public double seek_recovery_ms;
+    public MeasurementSeek seek = new MeasurementSeek ();
     private int64 buffer_started;
     public bool loaded;
     public bool restarted;
@@ -71,7 +71,11 @@ private class Measurement : Object {
         result.set_double_member ("first_frame_ms", first_frame_ms);
         result.set_double_member ("buffering_ms", buffering_ms);
         result.set_int_member ("buffering_events", buffering_events);
-        if (seek_recovery_ms > 0) result.set_double_member ("seek_recovery_ms", seek_recovery_ms);
+        if (seek.started != 0) {
+            result.set_double_member ("seek_target", seek.target);
+            result.set_double_member ("seek_restart_ms", seek.restart_ms);
+        }
+        if (seek.recovery_ms > 0) result.set_double_member ("seek_recovery_ms", seek.recovery_ms);
         else result.set_null_member ("seek_recovery_ms");
         result.set_boolean_member ("loaded", loaded);
         result.set_boolean_member ("playback_started", restarted);
@@ -84,6 +88,8 @@ private class PlaybackMeasurement : Gtk.Application {
     private string media;
     private uint16 loopback_port;
     private bool compare;
+    public string? single_mode;
+    public string? expected_direct;
     private Cancellable cancel = new Cancellable ();
     private Gtk.ApplicationWindow? window;
     private MpvBackend? backend;
@@ -107,35 +113,51 @@ private class PlaybackMeasurement : Gtk.Application {
         terminate = Unix.signal_add (Posix.Signal.TERM, () => { cancel.cancel (); return Source.CONTINUE; });
         run_measurements.begin ((source, async_result) => {
             try { run_measurements.end (async_result); result = 0; }
-            catch (Error e) { stderr.printf ("Playback measurement failed (domain=%u, code=%d).\n", e.domain, e.code); }
+            catch (Error e) { stderr.printf ("Playback measurement failed (domain=%u, code=%d): %s\n", e.domain, e.code, e.message); }
             if (interrupt != 0) Source.remove (interrupt);
             if (terminate != 0) Source.remove (terminate);
             release (); quit ();
         });
     }
 
+    private void trace (string mode, string step, int64 started) {
+        if (Environment.get_variable ("ANTHOLOGY_PLAYBACK_TIMING") != "1") return;
+        stderr.printf ("%s %s %.3fs position=%.3f duration=%.3f buffering=%s seekable=%s\n",
+            mode, step, (get_monotonic_time () - started) / 1000000.0, backend.position,
+            backend.duration, backend.buffering.to_string (), backend.seekable.to_string ());
+    }
+
     private async Measurement measure (string mode) throws Error {
         var measurement = new Measurement (mode);
         bool failed = false;
-        bool seek_restarted = false;
-        int64 seek_started = 0;
-        double seek_target = 0;
+        var seek = measurement.seek;
+        double eof_position = 0;
         int64 started = get_monotonic_time ();
         double cpu_started = process_cpu ();
-        ulong loaded = backend.loaded.connect (() => { measurement.loaded = true; });
+        ulong loaded = backend.loaded.connect (() => {
+            measurement.loaded = true;
+            trace (mode, "loaded", started);
+        });
         ulong restarted = backend.restarted.connect (() => {
             if (measurement.loaded) measurement.restarted = true;
-            if (seek_started != 0) seek_restarted = true;
+            trace (mode, "restart", started);
+            seek.restart (backend.position, get_monotonic_time ());
         });
         ulong frame = backend.first_video_frame.connect (() => {
             measurement.first_frame_ms = (get_monotonic_time () - started) / 1000.0;
+            trace (mode, "frame", started);
         });
         ulong buffering = backend.buffer_changed.connect (() => {
             measurement.observe_buffering (backend.buffering && !backend.paused, get_monotonic_time ());
+            trace (mode, "buffer", started);
+            if (!measurement.ended && seek.sample (backend.position, backend.buffering, get_monotonic_time ()))
+                trace (mode, "recovered", started);
         });
         ulong ended = backend.ended.connect (() => {
             if (!measurement.loaded) return;
             measurement.sample (backend); measurement.ended = true;
+            eof_position = backend.position;
+            trace (mode, "eof", started);
             measurement.observe_buffering (false, get_monotonic_time ());
             measurement.elapsed_seconds = (get_monotonic_time () - started) / 1000000.0;
             try { measurement.cpu_seconds = process_cpu () - cpu_started; }
@@ -153,28 +175,78 @@ private class PlaybackMeasurement : Gtk.Application {
             while (!measurement.ended && !failed && get_monotonic_time () - started < 120000000) {
                 cancel.set_error_if_cancelled ();
                 if (measurement.restarted) measurement.sample (backend);
-                if (loopback_port != 0 && seek_started == 0 && measurement.restarted &&
-                    measurement.first_frame_ms > 0 && backend.seekable) {
-                    seek_target = backend.duration * 0.7;
-                    if (seek_target > 1) {
-                        seek_started = get_monotonic_time ();
-                        backend.seek (seek_target);
-                    }
-                } else if (seek_restarted && measurement.seek_recovery_ms == 0 && !backend.buffering &&
-                           (backend.position - seek_target).abs () <= 1) {
-                    measurement.seek_recovery_ms = (get_monotonic_time () - seek_started) / 1000.0;
+                if (loopback_port != 0 && seek.started == 0 && measurement.restarted &&
+                    measurement.first_frame_ms > 0 && backend.seekable &&
+                    seek.try_begin (backend.duration, get_monotonic_time ())) {
+                    backend.seek (seek.target);
+                    trace (mode, "seek", started);
+                } else if (seek.started != 0 && seek.sample (backend.position, backend.buffering, get_monotonic_time ())) {
+                    trace (mode, "recovered", started);
                 }
                 yield wait_ms (loopback_port == 0 ? 100 : 20);
             }
             cancel.set_error_if_cancelled ();
-            if (failed || !measurement.loaded || !measurement.restarted || !measurement.ended ||
-                measurement.source_width == 0 || measurement.first_frame_ms == 0 ||
-                (loopback_port != 0 && measurement.seek_recovery_ms == 0))
-                throw new IOError.FAILED ("Local video did not complete playback");
+            if (failed) throw new IOError.FAILED ("Playback error (category=%d)".printf (backend.failure ()));
+            if (!measurement.ended) throw new IOError.TIMED_OUT ("No EOF within 120 seconds");
+            if (!measurement.restarted) throw new IOError.FAILED ("Missing playback restart");
+            if (measurement.source_width == 0) throw new IOError.FAILED ("Missing video dimensions");
+            if (measurement.first_frame_ms == 0) throw new IOError.FAILED ("No video frame submitted");
+            if (loopback_port != 0) seek.validate (eof_position);
             return measurement;
+        } catch (Error e) {
+            measurement.observe_buffering (false, get_monotonic_time ());
+            measurement.elapsed_seconds = (get_monotonic_time () - started) / 1000000.0;
+            try { measurement.cpu_seconds = process_cpu () - cpu_started; }
+            catch (Error ignored) {} // Preserve the original measurement failure.
+            var partial = measurement.json ();
+            partial.set_double_member ("position", measurement.ended ? eof_position : backend.position);
+            partial.set_double_member ("duration", backend.duration);
+            partial.set_boolean_member ("seekable", backend.seekable);
+            partial.set_boolean_member ("buffering", backend.buffering);
+            var node = new Json.Node (Json.NodeType.OBJECT); node.set_object (partial);
+            stderr.printf ("Incomplete run: %s\n", Json.to_string (node, false));
+            throw e;
         } finally {
             backend.disconnect (loaded); backend.disconnect (restarted); backend.disconnect (frame);
             backend.disconnect (buffering); backend.disconnect (ended); backend.disconnect (failure);
+            backend.stop ();
+        }
+    }
+
+    // Require advancing media and an observed decoder, not just successful
+    // submission of the hwdec command. No device reset or provider is involved.
+    private async void verify_switches (string direct) throws Error {
+        int loads = 0;
+        bool finished = false;
+        ulong load = backend.loaded.connect (() => { loads++; });
+        ulong ended = backend.ended.connect (() => { finished = true; });
+        ulong failed = backend.failed.connect (() => { finished = true; });
+        try {
+            backend.load_cached (File.new_for_path (media).get_uri ());
+            foreach (var tier in new DecoderFallback[] {DecoderFallback.NONE, DecoderFallback.COPY,
+                                                        DecoderFallback.SOFTWARE, DecoderFallback.NONE}) {
+                string expected = tier == DecoderFallback.SOFTWARE ? "no" :
+                    tier == DecoderFallback.COPY ? direct + "-copy" : direct;
+                double start = backend.position;
+                backend.decoder_fallback (tier);
+                int64 deadline = get_monotonic_time () + 10000000;
+                while (true) {
+                    cancel.set_error_if_cancelled ();
+                    string active = backend.hardware_decoder;
+                    if (finished || loads > 1 || get_monotonic_time () >= deadline)
+                        throw new IOError.FAILED ("Expected %s, observed %s after %d loads".printf (expected, active, loads));
+                    if (loads == 1 && active == expected && backend.position > start + 0.25 &&
+                        !backend.buffering && backend.video_pixel_width > 0) {
+                        stdout.printf ("Decoder %s at %.3f s\n", active, backend.position);
+                        break;
+                    }
+                    yield wait_ms (20);
+                }
+            }
+        } finally {
+            backend.disconnect (load);
+            backend.disconnect (ended);
+            backend.disconnect (failed);
             backend.stop ();
         }
     }
@@ -191,11 +263,40 @@ private class PlaybackMeasurement : Gtk.Application {
             window.present ();
             for (int attempt = 0; attempt < 100 && !ready; attempt++) { cancel.set_error_if_cancelled (); yield wait_ms (100); }
             if (!ready) throw new IOError.FAILED ("The GTK video surface could not be initialized");
+            if (expected_direct != null) {
+                yield verify_switches (expected_direct);
+                return;
+            }
             // Same visible GL surface and media, played at normal speed. CPU time
             // includes all GTK and libmpv threads in this process.
             var results = new Json.Array ();
             string[] modes = { "software", "copy", "auto" };
-            if (compare) {
+            if (single_mode != null) {
+                // Retain the timings until GDK receives presentation feedback.
+                var timings = new GenericArray<Gdk.FrameTimings> ();
+                var clock = window.get_frame_clock ();
+                ulong paint = clock.after_paint.connect (() => {
+                    unowned var frame = clock.get_current_timings ();
+                    if (frame != null) timings.add (frame);
+                });
+                Measurement? sample = null;
+                try { sample = yield measure (single_mode); }
+                finally { clock.disconnect (paint); }
+                var row = sample.json ();
+                double idle = process_cpu ();
+                yield wait_ms (500);
+                row.set_double_member ("post_stop_cpu_ms", (process_cpu () - idle) * 1000);
+                var intervals = new Json.Array ();
+                int64 last = 0;
+                for (int i = 0; i < timings.length; i++) {
+                    int64 time = timings[i].get_presentation_time ();
+                    if (time > 0 && last > 0) intervals.add_int_element (time - last);
+                    last = time;
+                }
+                row.set_int_member ("gtk_paints", timings.length);
+                row.set_array_member ("presentation_intervals_us", intervals);
+                results.add_object_element (row);
+            } else if (compare) {
                 // One discarded warm-up per mode, then rotate the first mode
                 // so each one occupies every order position exactly once.
                 for (int round = -1; round < 3; round++) {
@@ -208,18 +309,25 @@ private class PlaybackMeasurement : Gtk.Application {
             } else {
                 var software = yield measure ("software");
                 yield wait_ms (250);
-                var automatic = yield measure ("auto");
                 results.add_object_element (software.json ());
-                results.add_object_element (automatic.json ());
+                try {
+                    var automatic = yield measure ("auto");
+                    results.add_object_element (automatic.json ());
+                } catch (Error e) {
+                    var completed = new Json.Node (Json.NodeType.ARRAY); completed.set_array (results);
+                    stderr.printf ("Completed runs: %s\n", Json.to_string (completed, false));
+                    throw e;
+                }
             }
             var report = new Json.Object ();
             report.set_int_member ("version", 2);
             report.set_string_member ("benchmark", "local-video-decoding");
             report.set_string_member ("transport", loopback_port == 0 ? "file" : "controlled-loopback-http");
-            report.set_string_member ("order", compare ? "rotating-after-warmup" : "software-then-auto");
+            report.set_string_member ("order", single_mode != null ? "single" : compare ? "rotating-after-warmup" : "software-then-auto");
             report.set_string_member ("audio_output", "null");
             report.set_int_member ("viewport_width", backend.view.get_width ());
             report.set_int_member ("viewport_height", backend.view.get_height ());
+            report.set_string_member ("renderer", backend.statistics ().get_string_member_with_default ("renderer", "unknown"));
             report.set_array_member ("runs", results);
             var root = new Json.Node (Json.NodeType.OBJECT); root.set_object (report);
             stdout.printf ("%s\n", Json.to_string (root, true));
@@ -232,16 +340,22 @@ private class PlaybackMeasurement : Gtk.Application {
 
 int main (string[] args) {
     uint64 port = 0;
-    bool local = args.length == 3 && (args[1] == "--media" || args[1] == "--compare") && !args[2].contains ("://") && FileUtils.test (args[2], FileTest.IS_REGULAR);
+    bool single = args.length == 4 && args[1] == "--mode" && args[2] in new string[] {"software", "copy", "auto"};
+    bool verify = args.length == 4 && args[1] == "--verify-switch" && args[2] in new string[] {"vaapi", "nvdec"};
+    string path = args[args.length - 1];
+    bool local = (verify || single || (args.length == 3 && (args[1] == "--media" || args[1] == "--compare"))) &&
+        !path.contains ("://") && FileUtils.test (path, FileTest.IS_REGULAR);
     bool loopback = args.length == 3 && args[1] == "--loopback-port" &&
         uint64.try_parse (args[2], out port) && port > 0 && port <= uint16.MAX;
     if (!local && !loopback) {
-        stderr.printf ("Usage: measure-playback (--media|--compare) LOCAL_VIDEO\nUse a short local video (under 60 seconds). This optional benchmark never contacts providers.\n");
+        stderr.printf ("Usage: measure-playback (--media|--compare|--mode software|copy|auto|--verify-switch vaapi|nvdec) LOCAL_VIDEO\nUse a short local video (under 60 seconds). This optional benchmark never contacts providers.\n");
         return 2;
     }
     if (loopback) NetworkProxy.capture_environment ();
     Intl.setlocale (LocaleCategory.ALL, "");
     Intl.setlocale (LocaleCategory.NUMERIC, "C"); Gtk.disable_setlocale ();
-    var benchmark = new PlaybackMeasurement (local ? File.new_for_path (args[2]).get_path () : "", (uint16) port, args[1] == "--compare");
+    var benchmark = new PlaybackMeasurement (local ? File.new_for_path (path).get_path () : "", (uint16) port, args[1] == "--compare");
+    if (single) benchmark.single_mode = args[2];
+    if (verify) benchmark.expected_direct = args[2];
     benchmark.run ({args[0]}); return benchmark.result;
 }

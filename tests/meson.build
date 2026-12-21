@@ -117,7 +117,7 @@ if get_option('native_app')
   helper_preferences_tests = executable('test-helper-preferences', files('playback-doubles.vala', 'test_helper_preferences.vala'),
     dependencies: ui_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
-  measure_playback = executable('measure-playback', files('measure_playback.vala'),
+  measure_playback = executable('measure-playback', files('measure_playback.vala', 'measurement-seek.vala'),
     dependencies: core_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   controls_tests = executable('test-playback-controls', files('playback-doubles.vala', 'test_playback_controls.vala'),
@@ -381,3 +381,9 @@ if get_option('native_app')
     test('sync settings privacy defaults keyboard and appearance', sync_ui_tests, timeout: 30, suite: 'ui', is_parallel: false)
   endif
 endif
+
+measurement_seek = executable('test-measurement-seek', files('test_measurement_seek.vala', 'measurement-seek.vala'),
+  dependencies: gio)
+test('loopback seek progress and premature EOF', measurement_seek)
+test('controlled HTTP playback fixture and interruption', python, args: [files('test_measure_playback_network.py')[0]], timeout: 15)
+test('per-device playback measurement summaries', python, args: [files('test_measure_gpu.py')[0]])
