@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(binary, clip, mode):
+def run(binary, clip, mode, devices):
     peak = None
     rss = []
     engines = {}
@@ -51,20 +51,28 @@ def run(binary, clip, mode):
     row = report['runs'][0]
     row['renderer'] = report['renderer']
     row['viewport'] = [report['viewport_width'], report['viewport_height']]
-    return summarize(row, peak, rss, engines)
+    return summarize(row, peak, rss, engines, devices)
 
 
-def summarize(row, peak, rss, engines):
+def summarize(row, peak, rss, engines, devices=None):
     row['peak_kib'] = peak
     row['middle_rss_kib'] = statistics.median(rss[len(rss)//4:3*len(rss)//4]) if len(rss) >= 2 else None
     intervals = sorted(row.pop('presentation_intervals_us'))
+    for prefix, samples in [('presentation', intervals), ('frame_clock', sorted(row.pop('frame_clock_intervals_us', [])))]:
+        if samples:
+            row[prefix + '_median_us'] = statistics.median(samples)
+            row[prefix + '_p95_us'] = samples[(95 * len(samples) + 99) // 100 - 1]
+            row[prefix + '_over_33334_us'] = sum(value > 33334 for value in samples)
+            row[prefix + '_nonpositive'] = sum(value <= 0 for value in samples)
     if intervals:
-        row['presentation_median_us'] = statistics.median(intervals)
-        row['presentation_p95_us'] = intervals[(95 * len(intervals) + 99) // 100 - 1]
         row['interval_count'] = len(intervals)
     row['drm_engine_seconds'] = {}
+    # Keep devices distinct without publishing PCI addresses or client IDs.
+    if devices is None:
+        devices = {}
     for (device, _, key), ns in engines.items():
-        totals = row['drm_engine_seconds'].setdefault((device or 'unknown').strip(), {})
+        label = devices.setdefault(device, f'gpu{len(devices)}') if device else 'unknown'
+        totals = row['drm_engine_seconds'].setdefault(label, {})
         totals[key] = totals.get(key, 0) + ns / 1e9
     return row
 
@@ -73,14 +81,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('clip', type=Path)
+    parser.add_argument('--rounds', type=int, default=10)
+    parser.add_argument('--also', type=Path, action='append', default=[], help='additional measurement binary')
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error('expected at least one measured round')
+    binaries = [path.resolve() for path in [args.binary, *args.also]]
+    devices = {}
+    for round_id, mode, index in schedule(len(binaries), args.rounds):
+        row = run(binaries[index], args.clip.resolve(), mode, devices)
+        print(json.dumps(dict(round=round_id, build=index, **row)), flush=True)
+
+
+def schedule(count, rounds):
     modes = ['software', 'copy', 'auto']
-    for round_id in range(-1, 3):
-        for mode in modes:
-            row = run(args.binary.resolve(), args.clip.resolve(), mode)
-            print(json.dumps(dict(round=round_id, **row)), flush=True)
-        if round_id >= 0:
-            modes = modes[1:] + modes[:1]
+    for round_id in range(-1, rounds):
+        for i in range(len(modes)):
+            mode = modes[(i + max(0, round_id)) % len(modes)]
+            for j in range(count):
+                yield round_id, mode, (max(0, round_id) - i + j) % count
 
 
 if __name__ == '__main__':

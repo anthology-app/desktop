@@ -121,7 +121,7 @@ if get_option('native_app')
   helper_preferences_tests = executable('test-helper-preferences', files('playback-doubles.vala', 'test_helper_preferences.vala'),
     dependencies: ui_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
-  measure_playback = executable('measure-playback', files('measure_playback.vala', 'measurement-seek.vala'),
+  measure_playback = executable('measure-playback', files('measure_playback.vala', 'measurement-seek.vala', 'measurement-poll.c'),
     dependencies: core_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   controls_tests = executable('test-playback-controls', files('playback-doubles.vala', 'test_playback_controls.vala'),

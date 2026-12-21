@@ -16,6 +16,8 @@ private class Measurement : Object {
     public string decoder = "unknown";
     private string[] observed_decoders = {};
     public double cpu_seconds;
+    public double cpu_before_load = -1;
+    public double cpu_to_frame;
     public double elapsed_seconds;
     public double render_drops;
     public double decoder_drops;
@@ -62,6 +64,11 @@ private class Measurement : Object {
         foreach (string name in observed_decoders) decoders.add_string_element (name);
         result.set_array_member ("observed_decoders", decoders);
         result.set_double_member ("cpu_seconds", cpu_seconds);
+        if (first_frame_ms > 0) {
+            if (cpu_before_load >= 0) result.set_double_member ("pre_load_cpu_seconds", cpu_before_load);
+            result.set_double_member ("first_frame_cpu_seconds", cpu_to_frame);
+            result.set_double_member ("after_frame_cpu_seconds", cpu_seconds - cpu_to_frame);
+        }
         result.set_double_member ("elapsed_seconds", elapsed_seconds);
         result.set_double_member ("cpu_percent_one_core", elapsed_seconds > 0 ? cpu_seconds / elapsed_seconds * 100 : 0);
         result.set_int_member ("renderer_dropped_frames", (int64) render_drops);
@@ -90,6 +97,7 @@ private class PlaybackMeasurement : Gtk.Application {
     private bool compare;
     public string? single_mode;
     public string? expected_direct;
+    public bool activity;
     private Cancellable cancel = new Cancellable ();
     private Gtk.ApplicationWindow? window;
     private MpvBackend? backend;
@@ -134,6 +142,7 @@ private class PlaybackMeasurement : Gtk.Application {
         double eof_position = 0;
         int64 started = get_monotonic_time ();
         double cpu_started = process_cpu ();
+        if (single_mode != null) measurement.cpu_before_load = cpu_started;
         ulong loaded = backend.loaded.connect (() => {
             measurement.loaded = true;
             trace (mode, "loaded", started);
@@ -144,6 +153,9 @@ private class PlaybackMeasurement : Gtk.Application {
             seek.restart (backend.position, get_monotonic_time ());
         });
         ulong frame = backend.first_video_frame.connect (() => {
+            if (measurement.ended || measurement.first_frame_ms > 0) return;
+            try { measurement.cpu_to_frame = process_cpu () - cpu_started; }
+            catch (Error e) { failed = true; }
             measurement.first_frame_ms = (get_monotonic_time () - started) / 1000.0;
             trace (mode, "frame", started);
         });
@@ -251,6 +263,70 @@ private class PlaybackMeasurement : Gtk.Application {
         }
     }
 
+    [CCode (cname = "measurement_track_polls")]
+    private extern static void track_polls (bool enabled);
+    [CCode (cname = "measurement_poll_count")]
+    private extern static uint poll_count ();
+
+    // Keep polling instrumentation out of decoder benchmarks. Count blocking
+    // poll attempts on the default context, including the sampling timer.
+    private async void activity_sample (string phase) throws Error {
+        cancel.set_error_if_cancelled ();
+        double position = backend.position;
+        double cpu = process_cpu ();
+        int64 started = get_monotonic_time ();
+        uint initial = poll_count ();
+        yield wait_ms (500);
+        uint polls = poll_count () - initial;
+        double cpu_ms = (process_cpu () - cpu) * 1000;
+        double elapsed = (get_monotonic_time () - started) / 1000.0;
+        var surface = (Gdk.Toplevel) window.get_surface ();
+        bool minimized = (surface.state & Gdk.ToplevelState.MINIMIZED) != 0;
+        stdout.printf ("%s elapsed_ms=%.1f cpu_ms=%.3f blocking_polls=%u advanced=%.3f paused=%s mapped=%s minimized=%s decoder=%s\n",
+            phase, elapsed, cpu_ms, polls, backend.position - position, backend.paused.to_string (),
+            window.get_mapped ().to_string (), minimized.to_string (), backend.hardware_decoder);
+    }
+
+    private async void measure_activity () throws Error {
+        track_polls (true);
+        try {
+            yield activity_sample ("idle");
+            backend.load_cached (File.new_for_path (media).get_uri ());
+            int64 deadline = get_monotonic_time () + 10000000;
+            while (backend.position < 0.25 || backend.buffering) {
+                cancel.set_error_if_cancelled ();
+                if (get_monotonic_time () >= deadline) throw new IOError.TIMED_OUT ("No playback progress");
+                yield wait_ms (20);
+            }
+            yield activity_sample ("playing");
+            backend.set_paused (true);
+            while (!backend.paused) {
+                cancel.set_error_if_cancelled ();
+                if (get_monotonic_time () >= deadline) throw new IOError.TIMED_OUT ("Pause failed");
+                yield wait_ms (20);
+            }
+            yield activity_sample ("pausing");
+            yield activity_sample ("paused");
+            backend.set_paused (false);
+            window.minimize ();
+            yield activity_sample ("minimize-request");
+            window.unminimize ();
+            window.present ();
+            yield activity_sample ("restoring");
+            window.visible = false;
+            yield activity_sample ("hiding");
+            yield activity_sample ("hidden");
+            window.present ();
+            double before = backend.position;
+            yield activity_sample ("remapped");
+            if (!window.get_mapped () || backend.position <= before)
+                throw new IOError.FAILED ("No progress after remap. Use a clip of at least six seconds");
+        } finally {
+            track_polls (false);
+            backend.stop ();
+        }
+    }
+
     private async void run_measurements () throws Error {
         try {
             backend = new MpvBackend ("null");
@@ -263,6 +339,10 @@ private class PlaybackMeasurement : Gtk.Application {
             window.present ();
             for (int attempt = 0; attempt < 100 && !ready; attempt++) { cancel.set_error_if_cancelled (); yield wait_ms (100); }
             if (!ready) throw new IOError.FAILED ("The GTK video surface could not be initialized");
+            if (activity) {
+                yield measure_activity ();
+                return;
+            }
             if (expected_direct != null) {
                 yield verify_switches (expected_direct);
                 return;
@@ -287,12 +367,21 @@ private class PlaybackMeasurement : Gtk.Application {
                 yield wait_ms (500);
                 row.set_double_member ("post_stop_cpu_ms", (process_cpu () - idle) * 1000);
                 var intervals = new Json.Array ();
+                var paints = new Json.Array ();
                 int64 last = 0;
+                int64 last_paint = 0;
+                int missing = 0;
                 for (int i = 0; i < timings.length; i++) {
                     int64 time = timings[i].get_presentation_time ();
+                    int64 paint_time = timings[i].get_frame_time ();
+                    if (last_paint > 0) paints.add_int_element (paint_time - last_paint);
+                    last_paint = paint_time;
+                    if (time <= 0) missing++;
                     if (time > 0 && last > 0) intervals.add_int_element (time - last);
                     last = time;
                 }
+                row.set_int_member ("missing_presentation_times", missing);
+                row.set_array_member ("frame_clock_intervals_us", paints);
                 row.set_int_member ("gtk_paints", timings.length);
                 row.set_array_member ("presentation_intervals_us", intervals);
                 results.add_object_element (row);
@@ -343,12 +432,13 @@ int main (string[] args) {
     bool single = args.length == 4 && args[1] == "--mode" && args[2] in new string[] {"software", "copy", "auto"};
     bool verify = args.length == 4 && args[1] == "--verify-switch" && args[2] in new string[] {"vaapi", "nvdec"};
     string path = args[args.length - 1];
-    bool local = (verify || single || (args.length == 3 && (args[1] == "--media" || args[1] == "--compare"))) &&
+    bool activity = args.length == 3 && args[1] == "--activity";
+    bool local = (verify || single || activity || (args.length == 3 && (args[1] == "--media" || args[1] == "--compare"))) &&
         !path.contains ("://") && FileUtils.test (path, FileTest.IS_REGULAR);
     bool loopback = args.length == 3 && args[1] == "--loopback-port" &&
         uint64.try_parse (args[2], out port) && port > 0 && port <= uint16.MAX;
     if (!local && !loopback) {
-        stderr.printf ("Usage: measure-playback (--media|--compare|--mode software|copy|auto|--verify-switch vaapi|nvdec) LOCAL_VIDEO\nUse a short local video (under 60 seconds). This optional benchmark never contacts providers.\n");
+        stderr.printf ("Usage: measure-playback (--media|--compare|--activity|--mode software|copy|auto|--verify-switch vaapi|nvdec) LOCAL_VIDEO\nUse a short local video (under 60 seconds). This optional benchmark never contacts providers.\n");
         return 2;
     }
     if (loopback) NetworkProxy.capture_environment ();
@@ -356,6 +446,7 @@ int main (string[] args) {
     Intl.setlocale (LocaleCategory.NUMERIC, "C"); Gtk.disable_setlocale ();
     var benchmark = new PlaybackMeasurement (local ? File.new_for_path (path).get_path () : "", (uint16) port, args[1] == "--compare");
     if (single) benchmark.single_mode = args[2];
+    benchmark.activity = activity;
     if (verify) benchmark.expected_direct = args[2];
     benchmark.run ({args[0]}); return benchmark.result;
 }
