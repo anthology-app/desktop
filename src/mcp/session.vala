@@ -30,6 +30,12 @@ namespace Anthology {
             try { connection.socket.close (); } catch (Error e) {}
         }
 
+        internal void mark_playlists (Func<string> mark) {
+            subscriptions.foreach ((uri, version) => {
+                if (uri.has_prefix (McpTools.PLAYLIST_PREFIX)) mark (uri);
+            });
+        }
+
         internal bool subscribed (string uri) { return subscriptions.contains (uri); }
 
         internal void resource_changed (string uri, string version) {
@@ -140,6 +146,8 @@ namespace Anthology {
                 return;
             }
             if (params != null && arguments == null) { reply_error (id, -32602, "Expected object parameters"); return; }
+            string key = Json.to_string (id, false);
+            if (requests.contains (key)) { reply_error (id, -32000, "Duplicate outstanding request ID"); return; }
             if (method == "ping") { reply (id, new Json.Object ()); return; }
             if (method == "initialize") {
                 string? version = string_member (arguments, "protocolVersion");
@@ -150,18 +158,27 @@ namespace Anthology {
             }
             if (!ready) { reply_error (id, -32002, "Server is not initialized"); return; }
             if (method == "tools/list") { reply (id, tools.list ()); return; }
-            if (method == "resources/list") { reply (id, McpTools.list_resources ()); return; }
+            if (method == "resources/list") { reply (id, tools.list_resources ()); return; }
+            if (method == "resources/templates/list") { reply (id, McpTools.resource_templates ()); return; }
             if (method in new string[] {"resources/read", "resources/subscribe", "resources/unsubscribe"}) {
                 string? uri = string_member (arguments, "uri");
-                if (!McpTools.valid_resource (uri)) { reply_error (id, -32602, "Unknown Anthology resource"); return; }
-                try {
-                    if (method == "resources/read") reply (id, tools.read_resource (uri));
-                    else {
-                        if (method == "resources/subscribe") subscriptions[uri] = tools.resource_version (uri);
-                        else subscriptions.remove (uri);
-                        reply (id, new Json.Object ());
-                    }
-                } catch (Error e) { reply_error (id, -32603, "Could not read the resource"); }
+                if (!tools.valid_resource (uri)) {
+                    reply_error (id, -32602, "Unknown or restricted resource. Check resources/list and MCP permissions.");
+                    return;
+                }
+                if (method == "resources/read") {
+                    var token = begin_request (id, key);
+                    if (token != null) read_resource.begin (id, key, uri, token);
+                } else {
+                    if (method == "resources/subscribe") {
+                        if (!subscribed (uri) && subscriptions.size () >= 32) {
+                            reply_error (id, -32000, "Unsubscribe from another resource first.");
+                            return;
+                        }
+                        subscriptions[uri] = tools.resource_version (uri);
+                    } else subscriptions.remove (uri);
+                    reply (id, new Json.Object ());
+                }
                 return;
             }
             if (method != "tools/call") { reply_error (id, -32601, "Method not found"); return; }
@@ -171,13 +188,31 @@ namespace Anthology {
             if (name == null || (tool_params != null && tool_params.get_node_type () != Json.NodeType.OBJECT)) {
                 reply_error (id, -32602, "Expected a tool name and object arguments"); return;
             }
-            string key = Json.to_string (id, false);
-            if (requests.contains (key) || requests.size () >= MAX_PENDING) {
-                reply_error (id, -32000, "Too many outstanding requests or duplicate request ID"); return;
+            var request_cancel = begin_request (id, key);
+            if (request_cancel != null)
+                call.begin (id, key, name, tool_params == null ? new Json.Object () : tool_params.get_object (), request_cancel);
+        }
+
+        private Cancellable? begin_request (Json.Node id, string key) {
+            if (requests.size () >= MAX_PENDING) {
+                reply_error (id, -32000, "Too many outstanding requests. Wait for a response and retry.");
+                return null;
             }
-            var request_cancel = new Cancellable ();
-            requests.insert (key, request_cancel);
-            call.begin (id, key, name, tool_params == null ? new Json.Object () : tool_params.get_object (), request_cancel);
+            var token = new Cancellable ();
+            requests.insert (key, token);
+            return token;
+        }
+
+        private async void read_resource (Json.Node id, string key, string uri, Cancellable token) {
+            try {
+                var payload = yield tools.read_resource (uri, token);
+                if (!token.is_cancelled ()) reply (id, payload);
+            } catch (Error e) {
+                if (!token.is_cancelled ()) reply_error (id, -32002, "Resource unavailable. Refresh the library listing.");
+            } finally {
+                requests.remove (key);
+                notify_drained ();
+            }
         }
 
         private async void call (Json.Node id, string key, string name, Json.Object args, Cancellable request_cancel) {

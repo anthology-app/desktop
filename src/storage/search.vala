@@ -38,7 +38,8 @@ namespace Anthology.Storage {
         private Database db;
         internal SearchRepository (Database db) { this.db = db; }
 
-        public LibrarySearchHit[] library_items (string mode, string category, string query, int limit, int offset) throws Error {
+        public LibrarySearchHit[] library_items (string mode, string category, string query, int limit, int offset,
+                                                 bool include_history = true, bool include_downloads = true) throws Error {
             Rules.mode (mode);
             if (!(category in new string[] {"all", "likes", "history", "playlists", "downloads"}) ||
                 limit < 1 || limit > 51 || offset < 0 || !query.validate ())
@@ -47,11 +48,11 @@ namespace Anthology.Storage {
             var row = db.prepare ("""
                 WITH membership(id,source) AS (
                     SELECT media_id,'likes' FROM likes WHERE mode=:mode AND :category IN ('all','likes')
-                    UNION SELECT media_id,'history' FROM history WHERE mode=:mode AND :category IN ('all','history')
+                    UNION SELECT media_id,'history' FROM history WHERE mode=:mode AND :history='1' AND :category IN ('all','history')
                     UNION SELECT e.media_id,'playlist_tracks' FROM playlist_entries e JOIN playlists p ON p.id=e.playlist_id
                         WHERE p.mode=:mode AND e.unavailable=0 AND :category IN ('all','playlists')
                     UNION SELECT j.media_id,'downloads' FROM download_jobs j
-                        WHERE :category IN ('all','downloads') AND
+                        WHERE :jobs='1' AND :category IN ('all','downloads') AND
                 """ + DownloadRepository.VISIBLE_JOB + """
                         AND (
                             EXISTS(SELECT 1 FROM media_contexts mc WHERE mc.media_id=j.media_id AND mc.mode=:mode)
@@ -71,7 +72,8 @@ namespace Anthology.Storage {
                 ORDER BY CASE WHEN folded_title=:query THEN 0
                               WHEN instr(folded_title,:query)=1 THEN 1 ELSE 2 END,folded_title,id
                 LIMIT :limit OFFSET :offset
-                """, {mode, category, mode == "music" ? "audio" : "video", fold (query),
+                """, {mode, category, include_history ? "1" : "0", include_downloads ? "1" : "0",
+                    mode == "music" ? "audio" : "video", fold (query),
                     mode == "music" ? "artist" : "channel", limit.to_string (), offset.to_string ()});
             LibrarySearchHit[] result = {};
             while (db.next (row)) result += new LibrarySearchHit (row);
@@ -83,6 +85,9 @@ namespace Anthology.Storage {
         }
 
         public static string fold (string text) {
+            // ASCII already has canonical form. Avoid two full normalization
+            // passes for each title and credit visited by local substring search.
+            if (text.is_ascii ()) return text.ascii_down ();
             return text.normalize (-1, NormalizeMode.NFC).casefold ().normalize (-1, NormalizeMode.NFC);
         }
 

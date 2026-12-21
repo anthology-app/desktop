@@ -4,6 +4,18 @@ namespace Anthology {
         private PlaybackCoordinator coordinator;
         private DownloadManager downloads;
         private McpTools tools;
+        private LibraryService saved;
+        private ulong library_handler;
+        private ulong playlist_handler;
+        private ulong seek_handler;
+        private ulong buffering_handler;
+        private ulong transport_handler;
+        public const int PLAYBACK = 1;
+        public const int LIBRARY = 2;
+        public const int DOWNLOADS = 4;
+        public const int HISTORY = 8;
+        public const int FULL = PLAYBACK | LIBRARY | DOWNLOADS | HISTORY;
+        public int permissions { get { return tools.permissions; } }
         private SocketService? listener;
         private GenericSet<McpSession> sessions = new GenericSet<McpSession> (direct_hash, direct_equal);
         private bool closing;
@@ -20,6 +32,7 @@ namespace Anthology {
             library = coordinator.library;
             this.coordinator = coordinator;
             this.downloads = downloads;
+            this.saved = saved;
             tools = new McpTools (coordinator, provider, saved, downloads);
         }
 
@@ -35,11 +48,33 @@ namespace Anthology {
 
         public async void restore (Cancellable? cancel = null) throws Error {
             bool restore_enabled = false;
-            yield library.run ((r) => { restore_enabled = r.state.setting (SETTING) == "true"; }, cancel);
+            int mask = 0;
+            yield library.run_read ((r) => {
+                restore_enabled = r.state.setting (SETTING) == "true";
+                string stored = r.state.setting ("mcp_permissions");
+                if (!int.try_parse (stored, out mask) || mask < 0 || mask > FULL || mask.to_string () != stored)
+                    mask = 0;
+            }, cancel);
+            tools.permissions = mask;
             if (restore_enabled && !closing) {
                 start_listener ();
                 enabled = true;
             }
+        }
+
+        public async void set_permissions (int mask) throws Error {
+            if (mask < 0 || mask > FULL) throw new IOError.INVALID_ARGUMENT ("Invalid MCP permissions");
+            if (changing || closing) throw new IOError.BUSY ("MCP configuration in progress");
+            if (mask == permissions) return;
+            changing = true;
+            // Revoke open sessions before saving, including pending reads and subscriptions.
+            sessions.foreach ((session) => { session.stop (); });
+            tools.clear ();
+            try {
+                yield library.run ((r) => { r.state.set_setting ("mcp_permissions", mask.to_string ()); });
+                tools.permissions = mask;
+                notify_property ("permissions");
+            } finally { changing = false; }
         }
 
         public async void configure (bool value) throws Error {
@@ -68,7 +103,7 @@ namespace Anthology {
             service.add_address (address (), SocketType.STREAM, SocketProtocol.DEFAULT, null, null);
             service.incoming.connect ((connection) => {
                 try {
-                    if (enabled && !closing && sessions.length < 16 && same_user (connection)) {
+                    if (enabled && !closing && !changing && sessions.length < 16 && same_user (connection)) {
                         var session = new McpSession (connection, tools);
                         sessions.add (session);
                         session.run.begin ((obj, result) => {
@@ -85,8 +120,27 @@ namespace Anthology {
                 mark_resource_changed (McpTools.MUSIC_QUEUE_URI);
                 mark_resource_changed (McpTools.VIDEO_QUEUE_URI);
             });
+            seek_handler = coordinator.seeked.connect (() => { playback_changed (); });
+            buffering_handler = coordinator.backend.buffer_changed.connect (playback_changed);
+            transport_handler = coordinator.backend.transport_changed.connect (playback_changed);
+            library_handler = saved.changed.connect (() => { library_changed (); });
+            playlist_handler = saved.playlist_changed.connect ((mode, id) => { library_changed (mode, id); });
             downloads_handler = downloads.changed.connect (download_changed);
             progress_handler = downloads.progress_changed.connect (() => { download_changed (); });
+        }
+
+        private void playback_changed () {
+            mark_resource_changed (McpTools.PLAYBACK_URI);
+        }
+
+        private void library_changed (string? mode = null, string? id = null) {
+            tools.library_revision++;
+            if (mode != "video") mark_resource_changed (McpTools.MUSIC_LIBRARY_URI);
+            if (mode != "music") mark_resource_changed (McpTools.VIDEO_LIBRARY_URI);
+            if (id != null) mark_resource_changed (McpTools.PLAYLIST_PREFIX + id);
+            else sessions.foreach ((session) => {
+                session.mark_playlists ((uri) => { schedule_notification (uri); });
+            });
         }
 
         private void download_changed () {
@@ -97,7 +151,10 @@ namespace Anthology {
         private void mark_resource_changed (string uri) {
             bool subscribed = false;
             sessions.foreach ((session) => { if (session.subscribed (uri)) subscribed = true; });
-            if (!subscribed) return;
+            if (subscribed) schedule_notification (uri);
+        }
+
+        private void schedule_notification (string uri) {
             changed_resources.add (uri);
             if (resource_timer != 0) return;
             resource_timer = Timeout.add (250, () => {
@@ -117,6 +174,11 @@ namespace Anthology {
                 listener.close ();
                 listener = null;
                 coordinator.disconnect (playback_handler);
+                coordinator.disconnect (seek_handler);
+                coordinator.backend.disconnect (buffering_handler);
+                coordinator.backend.disconnect (transport_handler);
+                saved.disconnect (library_handler);
+                saved.disconnect (playlist_handler);
                 downloads.disconnect (downloads_handler);
                 downloads.disconnect (progress_handler);
             }

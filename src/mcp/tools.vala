@@ -8,6 +8,7 @@ namespace Anthology {
         private McpMedia media_details;
         private MprisPlayer transport;
         private Json.Array? definitions;
+        private GenericSet<string> tool_names = new GenericSet<string> (str_hash, str_equal);
         private HashTable<string, MediaItem> recent = new HashTable<string, MediaItem> (str_hash, str_equal);
         private Queue<string> recent_keys = new Queue<string> ();
         private const int MAX_ITEMS = 50;
@@ -16,7 +17,13 @@ namespace Anthology {
         internal const string MUSIC_QUEUE_URI = "anthology://queue/music";
         internal const string VIDEO_QUEUE_URI = "anthology://queue/video";
         internal const string DOWNLOADS_URI = "anthology://downloads";
+        internal const string MUSIC_LIBRARY_URI = "anthology://library/music";
+        internal const string VIDEO_LIBRARY_URI = "anthology://library/video";
+        internal const string PLAYLIST_PREFIX = "anthology://playlist/";
+        internal uint64 library_revision;
         internal uint64 downloads_revision;
+        internal int permissions;
+
 
         public McpTools (PlaybackCoordinator player, Provider provider, LibraryService saved, DownloadManager downloads) {
             this.player = player;
@@ -29,30 +36,100 @@ namespace Anthology {
         }
 
         public void clear () {
+            definitions = null;
             recent.remove_all ();
             recent_keys.clear ();
         }
 
+        private bool allowed (int mask) { return (permissions & mask) == mask; }
+
+        // Fail closed for new tools. Mixed tools also check the requested action
+        // here, before resolving any IDs, sending requests or opening storage.
+        private bool permitted (string name, Json.Object? args = null) {
+            switch (name) {
+                case "search": case "browse": case "media_details": case "now_playing":
+                case "list_queue": case "playback_details": case "community_metadata":
+                    return true;
+                case "library": case "search_library":
+                    string? category = McpSession.string_member (args, "category");
+                    if (category == "history") return allowed (McpServer.HISTORY);
+                    if (category == "downloads") return allowed (McpServer.DOWNLOADS);
+                    return true;
+                case "control_playback": case "edit_queue": case "edit_queue_bulk":
+                    return allowed (McpServer.PLAYBACK);
+                case "edit_playlist":
+                    if (args == null) return allowed (McpServer.PLAYBACK) || allowed (McpServer.LIBRARY);
+                    string? action = McpSession.string_member (args, "action");
+                    if (action in new string[] {"play", "shuffle_play", "enqueue"}) return allowed (McpServer.PLAYBACK);
+                    return allowed (McpServer.LIBRARY);
+                case "edit_playlist_bulk": case "set_like": case "set_follow": case "music_feedback":
+                    return allowed (McpServer.LIBRARY);
+                case "list_downloads": case "edit_downloads":
+                    return allowed (McpServer.DOWNLOADS);
+                case "recommend_music":
+                    return allowed (McpServer.HISTORY);
+                case "play_personalized":
+                    return allowed (McpServer.HISTORY | McpServer.PLAYBACK);
+                case "edit_watch_state":
+                    return allowed (McpServer.HISTORY | McpServer.LIBRARY);
+                default: return false;
+            }
+        }
+
         public Json.Object list () {
             if (definitions == null) {
-                try { definitions = Json.from_string (SCHEMAS).dup_array (); }
-                catch (Error e) { assert_not_reached (); }
+                try {
+                    definitions = Json.from_string (SCHEMAS).dup_array ();
+                    for (int i = (int) definitions.get_length () - 1; i >= 0; i--) {
+                        var definition = definitions.get_object_element (i);
+                        string name = definition.get_string_member ("name");
+                        tool_names.add (name);
+                        if (!permitted (name)) { definitions.remove_element (i); continue; }
+                        if (!(name in new string[] {"edit_playlist", "library", "search_library"})) continue;
+                        string field = name == "edit_playlist" ? "action" : "category";
+                        var properties = definition.get_object_member ("inputSchema").get_object_member ("properties");
+                        var choices = properties.get_object_member (field).get_array_member ("enum");
+                        var args = new Json.Object ();
+                        for (int k = (int) choices.get_length () - 1; k >= 0; k--) {
+                            args.set_string_member (field, choices.get_string_element (k));
+                            if (!permitted (name, args)) choices.remove_element (k);
+                        }
+                    }
+                } catch (Error e) { assert_not_reached (); }
             }
             var result = new Json.Object ();
             result.set_array_member ("tools", definitions);
             return result;
         }
 
-        internal static bool valid_resource (string? uri) {
-            return uri != null && uri in new string[] {PLAYBACK_URI, MUSIC_QUEUE_URI, VIDEO_QUEUE_URI, DOWNLOADS_URI};
+        internal bool valid_resource (string? uri) {
+            if (uri == null) return false;
+            if (uri == DOWNLOADS_URI) return allowed (McpServer.DOWNLOADS);
+            if (uri.has_prefix (PLAYLIST_PREFIX)) return Uuid.string_is_valid (uri.substring (PLAYLIST_PREFIX.length));
+            return uri in new string[] {PLAYBACK_URI, MUSIC_QUEUE_URI, VIDEO_QUEUE_URI, MUSIC_LIBRARY_URI, VIDEO_LIBRARY_URI};
         }
 
-        internal static Json.Object list_resources () {
+        internal static Json.Object resource_templates () {
+            var templates = new Json.Array ();
+            var playlist = new Json.Object ();
+            playlist.set_string_member ("uriTemplate", PLAYLIST_PREFIX + "{playlist_id}");
+            playlist.set_string_member ("name", "Playlist");
+            playlist.set_string_member ("description", "First page of playlist entries. Use a local playlist UUID from library.");
+            playlist.set_string_member ("mimeType", "application/json");
+            templates.add_object_element (playlist);
+            var result = new Json.Object ();
+            result.set_array_member ("resourceTemplates", templates);
+            return result;
+        }
+
+        internal Json.Object list_resources () {
             var resources = new Json.Array ();
             add_resource (resources, PLAYBACK_URI, "Playback", "Current track and playback state");
             add_resource (resources, MUSIC_QUEUE_URI, "Music queue", "First page of the local Music queue");
             add_resource (resources, VIDEO_QUEUE_URI, "Video queue", "First page of the local Video queue");
-            add_resource (resources, DOWNLOADS_URI, "Downloads", "First page of download states and byte counts");
+            add_resource (resources, MUSIC_LIBRARY_URI, "Music library", "First pages of Music playlists, likes and follows");
+            add_resource (resources, VIDEO_LIBRARY_URI, "Video library", "First pages of Video playlists, likes and follows");
+            if (allowed (McpServer.DOWNLOADS)) add_resource (resources, DOWNLOADS_URI, "Downloads", "First page of download states and byte counts");
             var result = new Json.Object ();
             result.set_array_member ("resources", resources);
             return result;
@@ -67,11 +144,24 @@ namespace Anthology {
             resources.add_object_element (resource);
         }
 
-        internal Json.Object read_resource (string uri) throws Error {
+        internal async Json.Object read_resource (string uri, Cancellable cancel) throws Error {
+            if (!valid_resource (uri)) throw new McpError.INVALID ("Unknown or restricted resource.");
             var args = new Json.Object ();
             Json.Object payload;
             if (uri == PLAYBACK_URI) payload = now_playing ();
             else if (uri == DOWNLOADS_URI) payload = list_downloads (args);
+            else if (uri.has_prefix (PLAYLIST_PREFIX)) {
+                args.set_string_member ("category", "playlist");
+                args.set_string_member ("playlist_id", uri.substring (PLAYLIST_PREFIX.length));
+                payload = yield library_page (args, cancel);
+            } else if (uri == MUSIC_LIBRARY_URI || uri == VIDEO_LIBRARY_URI) {
+                args.set_string_member ("mode", uri == MUSIC_LIBRARY_URI ? "music" : "video");
+                payload = new Json.Object ();
+                foreach (string category in new string[] {"playlists", "likes", "follows"}) {
+                    args.set_string_member ("category", category);
+                    payload.set_object_member (category, yield library_page (args, cancel));
+                }
+            }
             else {
                 args.set_string_member ("mode", uri == MUSIC_QUEUE_URI ? "music" : "video");
                 payload = list_queue (args);
@@ -89,6 +179,8 @@ namespace Anthology {
 
         internal string resource_version (string uri) {
             if (uri == DOWNLOADS_URI) return downloads_revision.to_string ();
+            if (uri == MUSIC_LIBRARY_URI || uri == VIDEO_LIBRARY_URI || uri.has_prefix (PLAYLIST_PREFIX))
+                return library_revision.to_string ();
             if (uri == MUSIC_QUEUE_URI || uri == VIDEO_QUEUE_URI)
                 return player.queue (uri == MUSIC_QUEUE_URI ? "music" : "video").display_revision.to_string ();
             var playback = now_playing ();
@@ -98,6 +190,12 @@ namespace Anthology {
 
         public async Json.Object call (string name, Json.Object args, Cancellable cancel) throws Error {
             cancel.set_error_if_cancelled ();
+            if (!permitted (name, args)) {
+                if (definitions == null) list ();
+                if (!tool_names.contains (name))
+                    throw new McpError.UNKNOWN_TOOL ("Unknown Anthology tool. Check tools/list.");
+                throw new McpError.FAILED ("Access denied. Check MCP permissions in Preferences and reconnect.");
+            }
             switch (name) {
                 case "search": return yield search (args, cancel);
                 case "browse": return yield browse (args, cancel);
@@ -250,7 +348,7 @@ namespace Anthology {
             MediaItem? seed = null;
             if (action == "start_radio") seed = yield media (required (args, "id"), "music", cancel);
             cancel.set_error_if_cancelled ();
-            if (player.busy && action != "stop") throw new McpError.FAILED ("The player is busy. Try again when it is ready.");
+            if (player.busy && action != "stop" && !(action == "pause" && player.preparing_switch)) throw new McpError.FAILED ("The player is busy. Try again when it is ready.");
             var queue = player.queue (mode);
             switch (action) {
                 case "play":
@@ -413,8 +511,9 @@ namespace Anthology {
             int limit = page_limit (args), offset = page_offset (args);
             var items = new Json.Array ();
             bool more = false;
+            bool history = allowed (McpServer.HISTORY), jobs = allowed (McpServer.DOWNLOADS);
             yield saved.library.run_read ((r) => {
-                var hits = r.search.library_items (mode, category, query, limit + 1, offset);
+                var hits = r.search.library_items (mode, category, query, limit + 1, offset, history, jobs);
                 more = hits.length > limit;
                 for (int i = 0; i < int.min (hits.length, limit); i++) {
                     var hit = hits[i];

@@ -42,6 +42,13 @@ private class Client : Object {
         return result.get_object_member ("structuredContent");
     }
 
+    public async void denied (string name, string args = "{}") throws Error {
+        var reply = yield request ("tools/call", """{"name":"%s","arguments":%s}""".printf (name, args));
+        var result = reply.get_object_member ("result");
+        assert (result.get_boolean_member ("isError"));
+        assert (result.get_array_member ("content").get_object_element (0).get_string_member ("text").has_prefix ("Access denied."));
+    }
+
     public async void initialize () throws Error {
         var reply = yield request ("initialize", """{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}""");
         assert (reply.get_object_member ("result").get_string_member ("protocolVersion") == "2025-11-25");
@@ -87,7 +94,26 @@ private async void exercise (string executable, string directory) throws Error {
     assert (disabled.process.get_exit_status () != 0);
 
     yield server.configure (true);
-    assert (server.enabled);
+    assert (server.enabled && server.permissions == 0);
+    var reader = new Client (executable);
+    yield reader.initialize ();
+    yield reader.denied ("control_playback", """{"action":"stop"}""");
+    yield reader.denied ("edit_playlist", """{"action":"play"}""");
+    yield reader.denied ("edit_playlist_bulk");
+    yield reader.denied ("edit_queue_bulk");
+    yield reader.denied ("set_like");
+    yield reader.denied ("edit_watch_state");
+    yield reader.denied ("recommend_music");
+    yield reader.denied ("library", """{"category":"history"}""");
+    yield reader.denied ("search_library", """{"category":"downloads"}""");
+    yield reader.denied ("list_downloads");
+    yield reader.denied ("edit_downloads");
+    foreach (string method in new string[] {"resources/read", "resources/subscribe"}) {
+        var unavailable = yield reader.request (method, """{"uri":"anthology://downloads"}""");
+        assert (unavailable.has_member ("error"));
+    }
+    yield server.set_permissions (McpServer.FULL);
+    yield reader.expect_disconnect ();
     var client = new Client (executable);
     yield client.send ("{");
     var malformed = yield client.receive ();
@@ -122,12 +148,38 @@ private async void exercise (string executable, string directory) throws Error {
     var playing = yield client.tool ("now_playing");
     assert (playing.get_string_member ("mode") == "music");
     assert (playing.get_string_member ("state") == "playing");
+    provider.slow = true;
+    provider.response_delay_ms = 400;
+    player.add.begin (new MediaItem ("bbbbbbbbbbb", "video", "Video"), "video", true);
+    while (!provider.resolving) {
+        Timeout.add (5, () => { exercise.callback (); return Source.REMOVE; });
+        yield;
+    }
+    assert (player.preparing_switch);
     yield client.tool ("control_playback", """{"action":"pause"}""");
+    while (player.busy) {
+        Timeout.add (5, () => { exercise.callback (); return Source.REMOVE; });
+        yield;
+    }
+    assert (player.mode == "music" && player.loaded && provider.cancelled);
+    provider.slow = provider.cancelled = false;
     assert ((yield client.tool ("now_playing")).get_string_member ("state") == "paused");
 
+    const string LIBRARY = """{"uri":"anthology://library/music"}""";
+    yield client.request ("resources/subscribe", LIBRARY);
     var created = yield client.tool ("edit_playlist", """{"mode":"music","action":"create","title":"Fixture playlist"}""");
     string playlist = created.get_object_member ("playlist").get_string_member ("id");
+    var library_notice = yield client.receive ();
+    assert (library_notice.get_object_member ("params").get_string_member ("uri") == "anthology://library/music");
+    yield client.request ("resources/unsubscribe", LIBRARY);
+    string resource = """{"uri":"anthology://playlist/%s"}""".printf (playlist);
+    yield client.request ("resources/subscribe", resource);
     yield client.tool ("edit_playlist", """{"action":"append","playlist_id":"%s","id":"aaaaaaaaaaa"}""".printf (playlist));
+    var playlist_notice = yield client.receive ();
+    assert (playlist_notice.get_object_member ("params").get_string_member ("uri") == "anthology://playlist/" + playlist);
+    yield client.request ("resources/unsubscribe", resource);
+    var snapshot = yield client.request ("resources/read", resource);
+    assert (snapshot.has_member ("result"));
     var listing = yield client.tool ("library", """{"category":"playlist","playlist_id":"%s"}""".printf (playlist));
     assert (listing.get_array_member ("items").get_length () == 1);
 
@@ -145,13 +197,27 @@ private async void exercise (string executable, string directory) throws Error {
         assert (!r.backup.export_data (false).contains ("mcp_enabled"));
     });
 
-    yield server.close ();
+    yield server.set_permissions (McpServer.PLAYBACK);
     yield client.expect_disconnect ();
+    var controller = new Client (executable);
+    yield controller.initialize ();
+    yield controller.tool ("control_playback", """{"action":"pause"}""");
+    yield controller.denied ("edit_playlist", """{"action":"create","title":"Denied"}""");
+    yield controller.denied ("play_personalized");
+    yield controller.denied ("search_library", """{"category":"history","query":"fixture"}""");
+    var limited = yield controller.tool ("search_library", """{"mode":"music","query":"anthology sessions"}""");
+    assert (limited.get_array_member ("items").get_length () > 0);
+    foreach (var node in limited.get_array_member ("items").get_elements ())
+        foreach (var source in node.get_object ().get_array_member ("sources").get_elements ())
+            assert (source.get_string () != "history" && source.get_string () != "downloads");
+    yield server.set_permissions (McpServer.FULL);
+    yield controller.expect_disconnect ();
+    yield server.close ();
     if (Environment.get_variable ("ANTHOLOGY_MCP_BENCHMARK") == "1")
         yield benchmark (executable, player, saved, downloads, directory);
     var restored = new McpServer (player, provider, saved, downloads);
     yield restored.restore ();
-    assert (restored.enabled);
+    assert (restored.enabled && restored.permissions == McpServer.FULL);
     var reconnected = new Client (executable);
     yield reconnected.initialize ();
     provider.slow = true;
@@ -341,7 +407,7 @@ private async void verify_new_tools (Client client, FakeProvider provider, Stora
     const string PLAYBACK = """{"uri":"anthology://playback"}""";
     const string QUEUE = """{"uri":"anthology://queue/music"}""";
     var resources = yield client.request ("resources/list");
-    assert (resources.get_object_member ("result").get_array_member ("resources").get_length () == 4);
+    assert (resources.get_object_member ("result").get_array_member ("resources").get_length () == 6);
     var read = yield client.request ("resources/read", PLAYBACK);
     var contents = read.get_object_member ("result").get_array_member ("contents").get_object_element (0);
     assert (Json.from_string (contents.get_string_member ("text")).get_object ().get_string_member ("state") == "paused");
