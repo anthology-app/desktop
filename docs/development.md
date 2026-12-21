@@ -106,7 +106,7 @@ Any MCP client running as your desktop user can connect while the switch is on. 
 
 ## Tests
 
-Routine tests use recorded fixtures, generated media, and temporary libraries. They need no public network access, but artwork decoding, the private D-Bus session, and local HTTP/HTTPS fixtures require subprocess and loopback socket access. Test registration and timeouts live in [`tests/meson.build`](https://github.com/anthology-app/desktop/blob/main/tests/meson.build).
+Routine tests use recorded fixtures, generated media, and temporary libraries. Meson's default test setup uses `GIO_USE_VFS=local` so disposable files do not send metadata requests to the desktop GVfs daemon. Set it explicitly for direct runs of individual test binaries. They need no public network access, but artwork decoding, the private D-Bus session, and local HTTP/HTTPS fixtures require subprocess and loopback socket access. Test registration and timeouts live in [`tests/meson.build`](https://github.com/anthology-app/desktop/blob/main/tests/meson.build).
 
 Run `ANTHOLOGY_MCP_BENCHMARK=1 build/tests/test-mcp build/src/anthology` to measure end-to-end MCP latency. The fixture reads a 10,000-entry playlist and searches its local titles while a simulated cold provider request is pending, then measures warm responses through the shared provider cache.
 
@@ -114,23 +114,20 @@ The same fixture measures concurrent sync, playlist refresh, download reconcilia
 
 ### Desktop fixtures
 
-Enable the UI suite from a Wayland desktop:
+Use Sway and `wtype` to run desktop checks without taking keyboard focus from the active desktop. A separate build keeps ordinary offline runs windowless.
 
 ```bash
-meson configure build -Dui_tests=true
-meson compile -C build
-GDK_BACKEND=wayland meson test -C build --suite ui --print-errorlogs
+meson setup build-ui -Dui_tests=true
+meson compile -C build-ui
+bash packaging/ci/wayland.sh meson test -C build-ui --suite ui --print-errorlogs
+bash packaging/ci/wayland.sh env ANTHOLOGY_UI_CHECK=motion build-ui/tests/test-application
 ```
 
-The suite checks keyboard focus, navigation, startup locales, narrow/wide light/dark layouts, and video rendering through resize, fullscreen, and reparenting. If the desktop accessibility bus is unavailable, set `GTK_A11Y=none`; screen-reader behavior still needs a separate hands-on check. Use an empty temporary `XDG_CONFIG_HOME` to test without custom GTK styles.
+The wrapper creates a private runtime directory, virtual keyboard, 2800 × 1440 headless output and session bus. By default it uses software GL. See [private GPU measurements](gpu.md#paired-follow-up-with-independent-processes) for opt-in hardware checks. Running these fixtures directly on a desktop presents windows and changes focus.
 
-CI runs the suite on a private Sway compositor with a 2,800 × 1,440 headless output and software rendering. Install Sway and `wtype` to run the same test setup locally.
+The suite checks keyboard focus, navigation, startup locales, narrow/wide light/dark layouts, and video rendering through resize, fullscreen and reparenting. The private suite defaults to `GTK_A11Y=none`. Accessibility checks need a separate registry and `GTK_A11Y=atspi` inside the private session.
 
-```bash
-bash packaging/ci/wayland.sh meson test -C build --suite ui --print-errorlogs
-```
-
-Run a focused application fixture with `ANTHOLOGY_UI_CHECK=motion build/tests/test-application`. Other useful values include `sidebar`, `loading`, `user-flows`, `music-layout`, and `video-layout`; the full list is in `tests/meson.build`. Set `ANTHOLOGY_UI_SCREENSHOTS` to an existing temporary directory to capture synthetic fixture views, then attach relevant images to the pull request or release.
+Other useful values include `sidebar`, `loading`, `user-flows`, `music-layout`, and `video-layout`; the full list is in `tests/meson.build`. Set `ANTHOLOGY_UI_SCREENSHOTS` to an existing temporary directory to capture synthetic fixture views, then attach relevant images to the pull request or release.
 
 With UI tests enabled, `meson test -C build --print-errorlogs` runs both offline and desktop checks. Use `--no-suite ui` for routine checks without application windows.
 
