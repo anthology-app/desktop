@@ -119,11 +119,12 @@ private async void exercise () throws Error {
     var window = new Adw.Window (); window.resizable = false;
     window.set_default_size (900, 700);
     var card = new MediaCard (video);
-    var card_host = new Adw.Clamp ();
-    card_host.maximum_size = 320; card_host.valign = Gtk.Align.CENTER;
-    card_host.child = card; window.content = card_host; window.present ();
+    // As in a grid, measure and allocate the 16:9 thumbnail at one width.
+    var card_host = new MediaCardTile (card, 320);
+    card_host.halign = card_host.valign = Gtk.Align.CENTER;
+    window.content = card_host; window.present ();
     for (int i = 0; i < 150 && (!window.is_active || card.options.get_width () == 0); i++) yield delay ();
-    assert (card.options.get_width () > 0 && card.options.grab_focus ());
+    assert (card_host.get_width () == 320 && card.options.get_width () > 0 && card.options.grab_focus ());
     assert (menu_has (card.menu, "Mark Watched") && !menu_has (card.menu, "Mark Unwatched") && !menu_has (card.menu, "Reset Progress"));
     var state = new Storage.WatchState (); state.completed = true; state.seconds = state.duration = 120;
     card.set_watch_state (state);

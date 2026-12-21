@@ -44,6 +44,28 @@ private void assert_video_visible (Gtk.Window window, Gtk.WidgetPaintable painta
     assert (pixels[center + 3] == 255);
 }
 
+// A frame tick precedes allocation. Return to the main loop after paint
+// before reading the resulting widget tree or taking a snapshot.
+private async void painted (Gtk.Widget widget) {
+    widget.add_tick_callback (() => {
+        Idle.add (() => { painted.callback (); return Source.REMOVE; });
+        return Source.REMOVE;
+    });
+    yield;
+}
+
+private async void statistics_cycle (Adw.Window window, MpvBackend backend) {
+    var dialog = new PlaybackStatistics (backend);
+    dialog.present (window);
+    for (int i = 0; i < 120 && !dialog.get_mapped (); i++) yield painted (window);
+    assert (dialog.get_mapped () && dialog.child_focus (Gtk.DirectionType.TAB_FORWARD));
+    var closed = WeakRef (dialog);
+    dialog.force_close ();
+    dialog = null;
+    for (int i = 0; i < 120 && closed.get () != null; i++) yield painted (window);
+    assert (closed.get () == null);
+}
+
 private async void exercise () throws Error {
     string directory = DirUtils.make_tmp ("anthology-video-rendering-XXXXXX");
     string path = Path.build_filename (directory, "video.y4m");
@@ -97,7 +119,7 @@ private async void exercise () throws Error {
     for (int i = 0; i < 200 && !loaded && !failed; i++) yield delay (10);
     assert (loaded && !failed);
     for (int i = 0; i < 200 && first_frames == 0 && !failed; i++) yield delay (10);
-    yield delay (); // GTK must render the submitted mpv frame.
+    yield painted (window);
     assert_video_visible (window, paintable, "initial playback");
     assert (first_frames == 1);
     assert (decoder_probed () && backend.hardware_decoder == "no");
@@ -129,17 +151,7 @@ private async void exercise () throws Error {
     var context = backend.view.get_context ();
     foreach (var scheme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
         Adw.StyleManager.get_default ().color_scheme = scheme;
-        var dialog = new PlaybackStatistics (backend);
-        dialog.present (window);
-        yield delay (300);
-        assert (dialog.get_mapped () && dialog.child_focus (Gtk.DirectionType.TAB_FORWARD));
-        dialog.force_close ();
-        yield delay (300);
-        assert (!dialog.get_mapped ());
-        var closed = WeakRef (dialog);
-        dialog = null;
-        yield delay (100);
-        assert (closed.get () == null);
+        yield statistics_cycle (window, backend);
         // Resizing across the breakpoint reparents the video via the split.
         double position = backend.position;
         window.set_default_size (480, 360); yield delay (300);
@@ -182,6 +194,38 @@ private async void exercise () throws Error {
         backend.set_paused (false); yield delay ();
     }
     assert (realizations > 4 && unrealizations > 4 && first_frames == 1);
+    if (Environment.get_variable ("ANTHOLOGY_RENDER_STRESS") == "1") {
+        window.resizable = true;
+        for (int i = 1; i <= 200; i++) {
+            loaded = false;
+            backend.load_local (path);
+            for (int j = 0; j < 200 && (!loaded || first_frames != i + 1) && !failed; j++)
+                yield delay (10);
+            assert (loaded && first_frames == i + 1 && !failed);
+            backend.set_paused (true);
+            backend.seek (i % 20);
+            backend.hardware_decoding (i % 2 == 0);
+            backend.copy_only = i % 4 == 0;
+            split.content.child = null;
+            floating.append (backend.view);
+            yield painted (window);
+            assert (backend.view.get_mapped () && backend.view.get_context () == context);
+            floating.remove (backend.view);
+            split.content.child = backend.view;
+            window.fullscreen ();
+            yield wait_fullscreen (window, true);
+            window.unfullscreen ();
+            yield wait_fullscreen (window, false);
+            yield statistics_cycle (window, backend);
+            assert (backend.paused && backend.hardware_decoder == "no" && !failed);
+            if (i % 20 == 0) {
+                string status;
+                FileUtils.get_contents ("/proc/self/status", out status);
+                foreach (string line in status.split ("\n"))
+                    if (line.has_prefix ("VmRSS:")) Test.message ("cycle %d %s", i, line);
+            }
+        }
+    }
     // Shutdown must also release the renderer when its widget is unrealized.
     split.content = null;
     assert (!backend.view.get_realized ());

@@ -321,12 +321,18 @@ private async void exercise (Adw.Application app) throws Error {
     var preferences = new PreferencesDialog (app, coordinator, manager); preferences.present (window);
     for (int attempt = 0; attempt < 200 && preferences.working; attempt++) yield delay ();
     var hardware = switch_with_title (preferences, "Hardware Decoding"); assert (hardware != null && hardware.active);
-    hardware.active = false;
-    for (int attempt = 0; attempt < 200 && preferences.working; attempt++) yield delay ();
-    assert (!coordinator.hardware_acceleration);
-    yield library.run ((r) => { assert (r.state.setting ("hardware_decoding") == "false"); });
     preferences.visible_page_name = "playback";
-    for (int frame = 0; frame < 5; frame++) yield delay ();
+    for (int attempt = 0; attempt < 200 && (!hardware.get_mapped () || !hardware.is_sensitive ()); attempt++)
+        yield delay ();
+    assert (hardware.get_mapped () && hardware.grab_focus ());
+    assert (hardware.get_accessible_role () == Gtk.AccessibleRole.SWITCH);
+    assert (Gtk.test_accessible_has_relation (hardware, Gtk.AccessibleRelation.DESCRIBED_BY));
+    assert (hardware.subtitle == "Use the graphics processor when available");
+    hardware.activate ();
+    for (int attempt = 0; attempt < 200 && (hardware.active || preferences.working); attempt++) yield delay ();
+    assert (!hardware.active && !coordinator.hardware_acceleration);
+    yield library.run ((r) => { assert (r.state.setting ("hardware_decoding") == "false"); });
+
     yield capture (window, "hardware-preferences-dark");
     preferences.visible_page_name = "general";
     for (int frame = 0; frame < 5; frame++) yield delay ();
@@ -341,6 +347,7 @@ private async void exercise (Adw.Application app) throws Error {
 }
 
 int main (string[] args) {
+    if (Environment.get_variable ("GTK_A11Y") == "none") Environment.set_variable ("GTK_A11Y", "test", true);
     string state;
     try { state = DirUtils.make_tmp ("anthology-download-ui-data-XXXXXX"); }
     catch (Error e) { return 1; }
