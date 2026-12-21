@@ -6,6 +6,12 @@ private extern void reset_counters ();
 private extern int directory_scans ();
 [CCode (cname = "anthology_test_timers", cheader_filename = "performance-counters.h")]
 private extern int timers ();
+[CCode (cname = "anthology_test_hold_decodes")]
+private extern void hold_decodes (bool enabled);
+[CCode (cname = "anthology_test_decodes")]
+private extern int decodes ();
+[CCode (cname = "anthology_test_textures")]
+private extern int textures ();
 
 private class FixtureTransport : ArtworkTransport {
     public int calls;
@@ -36,6 +42,33 @@ private class FixtureTransport : ArtworkTransport {
 }
 
 private async void delay () { Timeout.add (5, () => { delay.callback (); return Source.REMOVE; }); yield; }
+
+private async void worker_cancellation () throws Error {
+    var fixture = new FixtureTransport ();
+    var running = new Cancellable ();
+    var queued = new Cancellable ();
+    int completed = 0, cancelled = 0;
+    hold_decodes (true);
+    for (int i = 0; i < 6; i++) {
+        var token = i == 0 ? running : i == 4 ? queued : new Cancellable ();
+        ArtworkCache.decode.begin (fixture.bytes, token, 512, (source, result) => {
+            try { ArtworkCache.decode.end (result); completed++; }
+            catch (IOError.CANCELLED expected) { cancelled++; }
+            catch (Error e) { error ("Unexpected decode failure: %s", e.message); }
+        });
+    }
+    // The main loop must still dispatch cancellation while all four slots are held.
+    int64 deadline = get_monotonic_time () + 5000000;
+    while (decodes () < 4 && completed == 0 && get_monotonic_time () < deadline) yield delay ();
+    assert (decodes () == 4 && completed == 0);
+    queued.cancel ();
+    while (cancelled == 0 && get_monotonic_time () < deadline) yield delay ();
+    assert (cancelled == 1 && decodes () == 4 && textures () == 0);
+    running.cancel ();
+    hold_decodes (false);
+    while (completed + cancelled < 6 && get_monotonic_time () < deadline) yield delay ();
+    assert (completed == 4 && cancelled == 2 && decodes () == 5 && textures () == 4);
+}
 
 private async void advanced_suite () throws Error {
     var transport = new FixtureTransport ();
@@ -239,6 +272,7 @@ private string cache_path (string uri) {
 }
 
 private async void suite () throws Error {
+    yield worker_cancellation ();
     ArtworkCache.network_enabled = false;
     string uri = "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg";
     string broken = "https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg";

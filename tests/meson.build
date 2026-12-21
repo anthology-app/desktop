@@ -72,8 +72,9 @@ if get_option('native_app')
   continuity_tests = executable('test-artwork-continuity', files('test_artwork_continuity.vala'),
     dependencies: ui_dep, c_args: app_c_args,
     include_directories: include_directories('../src', '../src/storage'))
-  hover_tests = executable('test-hover-preview', files('test_hover_preview.vala'),
-    dependencies: ui_dep, c_args: app_c_args,
+  decode_links = ['-Wl,--wrap=gdk_pixbuf_new_from_stream_at_scale', '-Wl,--wrap=gdk_texture_new_for_pixbuf']
+  hover_tests = executable('test-hover-preview', files('test_hover_preview.vala', 'artwork-decode-probe.c'),
+    dependencies: ui_dep, c_args: app_c_args, link_args: decode_links,
     include_directories: include_directories('../src', '../src/storage'))
   network_preferences_tests = executable('test-network-preferences', files('test_network_preferences.vala'),
     dependencies: ui_dep, c_args: app_c_args,
@@ -165,9 +166,9 @@ if get_option('native_app')
     dependencies: core_dep,
     include_directories: include_directories('.', '../src', '../src/storage'), c_args: app_c_args, link_args: performance_links)
   test('persistent music cache and shared playback bytes', music_cache_tests, timeout: 60)
-  artwork_tests = executable('test-artwork', files('test_artwork.vala') + performance_counters,
+  artwork_tests = executable('test-artwork', files('test_artwork.vala', 'artwork-decode-probe.c') + performance_counters,
     dependencies: ui_dep,
-    include_directories: include_directories('.', '../src', '../src/storage'), c_args: app_c_args, link_args: performance_links)
+    include_directories: include_directories('.', '../src', '../src/storage'), c_args: app_c_args, link_args: performance_links + decode_links)
   test('artwork cache and cancellation', artwork_tests, timeout: 30)
   download_artwork_tests = executable('test-download-artwork', files('test_download_artwork.vala'),
     dependencies: core_dep, c_args: app_c_args)

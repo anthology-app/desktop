@@ -101,6 +101,7 @@ namespace Anthology {
     // never URLs, cookies, headers for media streams, or provider response blobs.
     public class ArtworkCache : Object {
         public const int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+        private const int MAX_DECODES = 4;
         public const int MAX_MEMORY_IMAGES = 64;
         public const int64 MAX_MEMORY_BYTES = 32 * 1024 * 1024;
         private const int64 MAX_DISK_BYTES = 2L * 1024 * 1024 * 1024;
@@ -113,6 +114,8 @@ namespace Anthology {
         private static Queue<ArtworkEntry>? memory_order;
         private static int64 memory_bytes;
         private static int active;
+        private static int decoding;
+        private static Queue<ProviderCompletion>? decode_waiters;
         private static int extracting_downloads;
         private static uint64 generation;
         private static bool disk_busy;
@@ -179,9 +182,34 @@ namespace Anthology {
             finally { try { yield stream.close_async (Priority.DEFAULT, null); } catch (Error ignored) {} }
         }
 
-        private static async Gdk.Texture decode (Bytes bytes, Cancellable cancel) throws Error {
-            var pixbuf = yield new Gdk.Pixbuf.from_stream_at_scale_async (new MemoryInputStream.from_bytes (bytes), 512, 512, true, cancel);
-            return Gdk.Texture.for_pixbuf (pixbuf);
+        internal static async Gdk.Texture decode (Bytes bytes, Cancellable cancel, int size = 512) throws Error {
+            cancel.set_error_if_cancelled ();
+            // Artwork, desktop validation and preview sheets share the same worker limit.
+            ProviderCompletion? waiter = null;
+            try {
+                if (decoding < MAX_DECODES) decoding++;
+                else {
+                    if (decode_waiters == null) decode_waiters = new Queue<ProviderCompletion> ();
+                    waiter = new ProviderCompletion ();
+                    decode_waiters.push_tail (waiter);
+                    yield waiter.wait (cancel);
+                }
+
+                // Even the async Pixbuf loader can synchronously contact GVfs when
+                // deleting its temporary file. Keep the entire loader on a worker.
+                Gdk.Pixbuf? pixbuf = null;
+                yield Storage.FileSafety.run (() => {
+                    var stream = new MemoryInputStream.from_bytes (bytes);
+                    pixbuf = new Gdk.Pixbuf.from_stream_at_scale (stream, size, size, true, cancel);
+                }, cancel);
+                cancel.set_error_if_cancelled ();
+                return Gdk.Texture.for_pixbuf (pixbuf);
+            } finally {
+                // A wakeup transfers the slot, even if cancellation races with it.
+                if (waiter != null && !waiter.done) decode_waiters.remove (waiter);
+                else if (decode_waiters != null && !decode_waiters.is_empty ()) decode_waiters.pop_head ().mark_completed ();
+                else decoding--;
+            }
         }
 
         // Desktop metadata can only reuse an existing, decodable raster image.
@@ -410,6 +438,7 @@ namespace Anthology {
                 } catch (Error ignored) { job.cancel.set_error_if_cancelled (); bytes = null; texture = null; }
             }
             // Render stale disk images now; revalidation continues in this shared job.
+            job.cancel.set_error_if_cancelled ();
             if (texture != null && job.generation == generation) {
                 remember (uri, texture, checked_at);
                 touch_disk.begin (uri, job.generation);

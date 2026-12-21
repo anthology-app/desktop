@@ -1,5 +1,8 @@
 using Anthology;
 
+[CCode (cname = "anthology_test_decodes")]
+private extern int decodes ();
+
 private class PreviewFixture : HoverPreviews {
     public int calls;
     public int images;
@@ -91,6 +94,7 @@ private async void responsiveness () throws Error {
 }
 
 private async void shared_loads () throws Error {
+    int before = decodes ();
     var service = new PreviewFixture (); service.blocked = true;
     var first = new Cancellable (); var second = new Cancellable ();
     bool first_done = false, second_done = false; Storyboard? sheet = null;
@@ -110,6 +114,7 @@ private async void shared_loads () throws Error {
     service.release ();
     while (!second_done && get_monotonic_time () < deadline) yield delay ();
     assert (second_done && sheet != null && service.calls == 1 && service.images == 1);
+    assert (decodes () == before + 1);
     assert ((yield service.load ("aaaaaaaaaaa", new Cancellable ())) == sheet);
 
     service.blocked = true;
