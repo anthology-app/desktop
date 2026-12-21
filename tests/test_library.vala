@@ -92,6 +92,14 @@ private void test_catalog_restart () throws Error {
         assert (r.catalog.likes ("music")[0].id == media_id);
         assert (r.catalog.likes ("video").length == 0);
         assert (r.catalog.creators_for_media (media_id)[0].id == artist_id);
+        // Repeated lookups must drop old bindings and recover from a miss.
+        try { r.catalog.get_media ("missing"); assert_not_reached (); }
+        catch (StorageError.NOT_FOUND e) {}
+        var other = r.catalog.save_media ("bbbbbbbbbbb", "video", "Another fixture");
+        assert (r.catalog.get_media (other.id).music_kind == null);
+        assert (r.catalog.creators_for_media (other.id).length == 0);
+        assert (r.catalog.get_media (media_id).music_kind == "song");
+        assert (r.catalog.creators_for_media (media_id)[0].id == artist_id);
         assert (r.activity.is_dismissed (media_id, "video"));
         assert (!r.activity.is_dismissed (media_id, "music"));
         assert (r.activity.is_hidden (artist_id, "music"));
