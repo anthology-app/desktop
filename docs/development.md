@@ -285,7 +285,7 @@ The seek bar fills ahead of the playhead using mpv's main demuxer cache duration
 
 Open **Playback Statistics** in the main menu to inspect cached libmpv properties while playing. The dialog refreshes once a second while visible. **Use Copy-Based Decoding** bypasses direct interop for this session. Disabling hardware decoding in Preferences still takes precedence. See the [GPU benchmark and compatibility notes](gpu.md). The existing yt-dlp height limit and combined-stream recovery remain in force. The GPU path uses the selected stream’s codec and libmpv’s runtime support.
 
-For a local decoding comparison with null audio:
+GTK selects the display backend by default. The commands below explicitly select Wayland for a local decoding comparison with null audio. See the [reliability report](reliability.md) to compare fresh processes, test decoder switches, or select X11 for one invocation.
 
 ```bash
 ffmpeg -hide_banner -loglevel error -nostdin -f lavfi -i testsrc2=size=1920x1080:rate=30 \
@@ -295,7 +295,7 @@ GDK_BACKEND=wayland python tests/measure_playback_network.py build/tests/measure
   /tmp/anthology-playback-benchmark.mp4 --kib-per-second 256 --response-delay-ms 450
 ```
 
-The benchmark reports time to the first rendered frame, time paused for buffering, CPU time, the active decoder, and renderer and decoder frame drops as JSON. The network run serves byte ranges over loopback and measures recovery after a seek to 70% of the clip. Its rate and per-response delay are recorded with the results. Previous [measurement data](playback-measurement.json) is specific to one machine and run.
+The benchmark reports time to the first rendered frame, time paused for buffering, CPU time, the active decoder, and renderer and decoder frame drops as JSON. The network run serves byte ranges over loopback and measures recovery after a seek to 70% of the clip. It records byte ranges, delivery rate, delay and optional stalls. The [controlled HTTP report](loopback-validation.md) distinguishes restart from advancing playback and lists the reproducible scenarios. Previous [measurement data](playback-measurement.json) is specific to one machine and run.
 
 The audit ran the 1920 × 1080, 30 fps, 12-second fixture above on Weston with software GL rendering and null audio. The visible video surface was 960 × 501. The HTTP fixture served ten byte-range requests across both decoder runs at 256 KiB/s with a 450 ms delay before each response body. The server ran in a separate process. The original benchmark collected CPU time and drops for local files. Each row is one run.
 
@@ -315,6 +315,8 @@ The ten-second playback checkpoint also checks for a stalled playhead. It allows
 The video settings show the dimensions reported by libmpv next to the saved quality preference. Automatic starts on-demand remote video at up to 720p on metered connections. After eight seconds of continuous buffering, Automatic looks up a lower quality while mpv continues to fill the current buffer. If playback recovers, the user pauses or seeks, or the selection changes, Anthology cancels the lookup. If no lower format is available, the current stream stays open. A persistent stall with a usable replacement resumes at the latest position. Repeated stream failures can also lower quality. Both paths share a limit of three reductions per item. During recovery from a failed stream, an unavailable lower format triggers one retry at the previous cap. Manual quality choices, live streams and verified local files keep their existing quality policy.
 
 ## Optional community services
+
+The [community validation guide](community-validation.md) describes the offline fixtures and the opt-in, read-only three-request check. Run only `build/tests/test-community-live --live` to avoid the unrelated provider and download probes.
 
 Preferences → Privacy → Community services provides independent DeArrow title and thumbnail switches, Return YouTube Dislike, and SponsorBlock. SponsorBlock initially skips sponsors automatically and leaves additional categories and highlights off. Existing enabled categories retain automatic skipping. Choose **Ask to Skip** for a manual button or **Disabled** to omit a category entirely. The colored strip below the seek bar lists enabled categories and timestamps in the tooltip and accessible description. Automatic skips combine adjacent and overlapping ranges. Undo or seeking directly into an automatic range lets you watch it. Highlight jumps wrap after the last point. The next boundary determines the wakeup time, including when the outgoing video is still playing during a switch to Music. Filler skipping can remove substantial portions of a video and stays disabled by default. Category changes take effect on the current video.
 
