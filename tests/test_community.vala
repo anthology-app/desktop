@@ -6,17 +6,32 @@ private class FixtureCommunity : CommunityService {
     public string last_url;
     public string response;
     public bool slow;
-    public bool release_response;
+    private Cancellable gate = new Cancellable ();
+    public bool release_response {
+        set {
+            if (value) gate.cancel ();
+            else gate = new Cancellable ();
+        }
+    }
     public bool waiting;
+    public signal void started ();
     public FixtureCommunity (Storage.Library library) { base (library); }
+    public async void wait_for_calls (int count) {
+        if (calls >= count) return;
+        ulong handler = started.connect (() => { if (calls == count) wait_for_calls.callback (); });
+        yield;
+        disconnect (handler);
+    }
     public override async Json.Node get_json (string url, Cancellable cancel) throws Error {
         calls++; last_url = url; active = cancel;
         string payload = response;
         if (slow) {
             waiting = true;
-            while (!release_response) {
-                Timeout.add (5, () => { get_json.callback (); return Source.REMOVE; }); yield;
-            }
+            var source = new CancellableSource (gate);
+            source.set_callback (() => { get_json.callback (); return Source.REMOVE; });
+            source.attach (MainContext.ref_thread_default ());
+            started ();
+            yield;
             waiting = false;
         }
         cancel.set_error_if_cancelled ();
@@ -45,11 +60,10 @@ private async void test_concurrency (Storage.Library library) throws Error {
             completed++;
         });
     }
-    Timeout.add (950, () => { test_concurrency.callback (); return Source.REMOVE; }); yield;
+    yield service.wait_for_calls (3);
     int started = service.calls - 1;
     first.cancel ();
     while (!cancelled) { Timeout.add (5, () => { test_concurrency.callback (); return Source.REMOVE; }); yield; }
-    stdout.printf ("DeArrow starts after 950 ms: %d\n", started);
     service.release_response = true;
     while (completed != 3) {
         Timeout.add (5, () => { test_concurrency.callback (); return Source.REMOVE; }); yield;
@@ -65,12 +79,62 @@ private async void test_concurrency (Storage.Library library) throws Error {
         catch (IOError.CANCELLED expected) { cancelled = true; }
         catch (Error e) { assert_not_reached (); }
     });
-    while (!service.waiting) { Timeout.add (5, () => { test_concurrency.callback (); return Source.REMOVE; }); yield; }
+    yield service.wait_for_calls (4);
     solo.cancel ();
     while (!cancelled) { Timeout.add (5, () => { test_concurrency.callback (); return Source.REMOVE; }); yield; }
     assert (service.active.is_cancelled ());
     service.release_response = true;
     yield service.close ();
+}
+
+private async void test_shutdown (Storage.Library library) throws Error {
+    var service = new FixtureCommunity (library);
+    yield service.configure (true, true, {"sponsor"}, false, true, true);
+    service.slow = true;
+    service.response = "{}";
+    int cancelled = 0;
+    // Duplicate consumers share the first deferred fetch. Distinct tiles
+    // must wait for the one background slot and never enter the transport.
+    for (int i = 0; i < 200; i++) {
+        string id = "%011d".printf (i / 2);
+        service.branding.begin (id, new Cancellable (), true, (obj, res) => {
+            try { service.branding.end (res); assert_not_reached (); }
+            catch (IOError.CANCELLED expected) { cancelled++; }
+            catch (Error e) { assert_not_reached (); }
+        });
+    }
+    yield service.wait_for_calls (1);
+    assert (service.calls == 1 && service.waiting);
+    service.release_response = true;
+    yield service.close ();
+    assert (service.calls == 1 && service.active.is_cancelled ());
+    assert (cancelled == 200);
+}
+
+private async void test_preference_cycles (Storage.Library library) throws Error {
+    var service = new FixtureCommunity (library);
+    service.response = "[]";
+    service.slow = true;
+    var caller = new Cancellable ();
+    int cancelled = 0;
+    for (int i = 0; i < 100; i++) {
+        yield service.configure (true, true, {"sponsor"}, false, true, true);
+        service.sponsors.begin ("aaaaaaaaaaa", caller, (obj, res) => {
+            try { service.sponsors.end (res); assert_not_reached (); }
+            catch (IOError.CANCELLED expected) { cancelled++; }
+            catch (Error e) { assert_not_reached (); }
+        });
+        yield service.configure (false, false, null, false, false, false);
+        assert (service.active.is_cancelled ());
+        assert ((yield service.sponsors ("aaaaaaaaaaa", caller)).length == 0);
+        assert ((yield service.branding ("aaaaaaaaaaa", caller)).title == null);
+        try { yield service.vote_counts ("aaaaaaaaaaa", caller); assert_not_reached (); }
+        catch (IOError.NOT_SUPPORTED expected) {}
+        assert (service.calls == i + 1);
+    }
+    service.release_response = true;
+    yield service.close ();
+    assert (cancelled == 100);
 }
 
 private async void test_votes (Storage.Library library) throws Error {
@@ -137,6 +201,18 @@ private async void test_votes (Storage.Library library) throws Error {
 }
 
 private void test_cache () {
+    foreach (uint capacity in new uint[] {64, 128}) {
+        var browsing = new CommunityPool (capacity);
+        for (int i = 0; i < 1024; i++) {
+            string key = i.to_string ();
+            browsing.remember (key, new CommunityLookup ());
+            browsing.remember (key, new CommunityLookup ());
+            assert (browsing.cache.size () == uint.min (i + 1, capacity));
+            if (i >= capacity) assert (!browsing.cache.contains ((i - (int) capacity).to_string ()));
+        }
+        browsing.clear ();
+        assert (browsing.cache.size () == 0);
+    }
     var pool = new CommunityPool (2);
     var a = new CommunityLookup ();
     var b = new CommunityLookup ();
@@ -175,7 +251,26 @@ private async void test_transport (Storage.Library library) throws Error {
     proxy.add_handler (null, (server, message, path, query) => {
         hits++;
         assert (message.get_method () == "GET");
+        if (path == "/truncated") {
+            // A complete JSON prefix must not turn an interrupted response
+            // into a successful lookup.
+            var connection = message.steal_connection ();
+            try {
+                size_t written;
+                connection.output_stream.write_all (
+                    "HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{}".data, out written);
+                connection.close ();
+            } catch (Error e) { assert_not_reached (); }
+            return;
+        }
         message.set_status (status, null);
+        if (path == "/gzip") {
+            // gzip.compress (b"{}", mtime=0)
+            uint8[] compressed = {31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 174, 5, 0, 67, 191, 166, 163, 2, 0, 0, 0};
+            message.get_response_headers ().replace ("Content-Encoding", "gzip");
+            message.set_response ("application/json", Soup.MemoryUse.COPY, compressed);
+            return;
+        }
         if (status == 302) message.get_response_headers ().replace ("Location", "/unexpected");
         if (status == 429 || status == 503) message.get_response_headers ().replace ("Retry-After", "90");
         message.set_response ("application/json", Soup.MemoryUse.COPY, body.data);
@@ -205,6 +300,30 @@ private async void test_transport (Storage.Library library) throws Error {
     try { yield service.get_json (target, cancel); assert_not_reached (); }
     catch (IOError.FAILED expected) {}
     assert (hits == 7);
+    status = 200;
+    body = "{\"dislikes\":";
+    try { yield service.get_json (target, cancel); assert_not_reached (); }
+    catch (Json.ParserError expected) {}
+    try { yield service.get_json ("http://127.0.0.1:1/truncated", cancel); assert_not_reached (); }
+    catch (IOError.PARTIAL_INPUT expected) {}
+    assert ((yield service.get_json ("http://127.0.0.1:1/gzip", cancel)).get_node_type () == Json.NodeType.OBJECT);
+    status = 404;
+    assert ((yield service.get_json (target, cancel)).get_node_type () == Json.NodeType.NULL);
+    // Reuse the same Soup session and target across a change of proxy.
+    var alternate = new Soup.Server ("server-header", "Alternate fixture", null);
+    int alternate_hits = 0;
+    alternate.add_handler (null, (server, message, path, query) => {
+        alternate_hits++;
+        message.set_status (200, null);
+        message.set_response ("application/json", Soup.MemoryUse.COPY, "[]".data);
+    });
+    alternate.listen_local (0, Soup.ServerListenOptions.IPV4_ONLY);
+    int previous_hits = hits;
+    yield network.configure (library, "custom", alternate.get_uris ().data.to_string ());
+    assert ((yield service.get_json (target, cancel)).get_node_type () == Json.NodeType.ARRAY);
+    assert (alternate_hits == 1 && hits == previous_hits);
+    yield network.configure (library, "custom", proxy.get_uris ().data.to_string ());
+    alternate.disconnect ();
     foreach (uint code in new uint[] {429, 503}) {
         status = code;
         int before = hits;
@@ -212,8 +331,15 @@ private async void test_transport (Storage.Library library) throws Error {
         catch (IOError.FAILED expected) {}
         try { yield service.get_json (target + "/other", cancel); assert_not_reached (); }
         catch (IOError.BUSY expected) {}
+        // Inspect the policy without making requests to the real services.
+        assert (service.rate_limited ("https://sponsor.ajay.app/api/skipSegments/0000"));
+        assert (service.rate_limited ("https://sponsor.ajay.app/api/branding/0000"));
+        assert (!service.rate_limited ("https://returnyoutubedislikeapi.com/votes"));
         assert (hits == before + 1);
         yield service.close ();
+        try { yield service.get_json (target, cancel); assert_not_reached (); }
+        catch (IOError.CANCELLED expected) {}
+        assert (hits == before + 1);
         service = new CommunityService (library);
     }
     yield service.close ();
@@ -381,6 +507,8 @@ private async void exercise () throws Error {
     yield service.configure (false, false);
     yield test_concurrency (library);
     yield test_votes (library);
+    yield test_shutdown (library);
+    yield test_preference_cycles (library);
     test_cache ();
     yield test_transport (library);
     yield service.close (); yield restored.close (); yield library.close ();

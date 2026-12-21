@@ -48,3 +48,23 @@ meson test -C build-community-asan --print-errorlogs \
 ```
 
 No live rate limits were triggered deliberately. The application backs off in memory per host and shares the SponsorBlock cooldown with DeArrow. The probe does not measure sustained quotas, aggregate traffic across processes or real authenticated proxy deployments. See [Return YouTube Dislike's usage limits](https://returnyoutubedislike.com/docs/usage-rights).
+
+## Offline lifecycle and memory follow-up
+
+The follow-up used synthetic responses, temporary state and two non-forwarding IPv4 loopback proxies. No public requests were made. To repeat the sanitizer cases with allocation stacks, use the sanitizer build above.
+
+```sh
+meson compile -C build-community-asan test-artwork test-download-artwork test-community
+GSETTINGS_BACKEND=memory ASAN_OPTIONS=fast_unwind_on_malloc=0 \
+  meson test -C build-community-asan --no-rebuild --repeat=3 --num-processes=1 \
+  'optional community services and response validation' \
+  'artwork cache and cancellation' \
+  'offline downloaded artwork and thumbnail retention' --print-errorlogs
+```
+
+- **Shutdown.** With 200 consumers sharing 100 deferred DeArrow lookups, shutdown previously returned before some consumers received cancellation. Completing a fetch only schedules the consumers' wake sources. Shutdown now accounts for those waiters and scoped SponsorBlock requests, then resumes after the last completion unwinds. Only one lookup reached the fixture transport. All 200 consumers received cancellation before close returned.
+- **Preferences and eviction.** The test toggles all services on and off 100 times while holding back SponsorBlock replies. It checks cancellation of all 100 calls and zero extra requests from disabled lookups. Each of the 64- and 128-entry cache pools receives 1,024 keys, each inserted twice. The test checks capacity and eviction after each pair.
+- **Transport.** With libsoup 3.8.2, an HTTP 200 response declaring 32 bytes but closing after `{}` was accepted as a complete JSON object. Anthology now compares received body bytes against a declared length before parsing. A valid gzip response checks that this comparison uses the transferred size. The same session switches between the two proxies and back. The fixture also checks malformed JSON, a 404 miss, and the separate dislike service policy during a simulated SponsorBlock and DeArrow cooldown. This does not test authenticated proxies or a route change mid-transfer.
+- **Artwork.** The original artwork test leaked 58,477,874 bytes across 1,891 allocations under LeakSanitizer. Stacks led to `ArtworkEntry` and `ArtworkDiskEntry`. Both ordering queues owned references. Clearing queue links left entries and decoded textures alive after memory release or disk rescans. Replacing the queues releases those references. A weak-reference assertion checks texture destruction. This separate offline leak does not establish ownership of earlier GTK rendering or menu reports.
+
+All nine executions passed with ASan, UBSan and leak detection enabled. The artwork suite also cancels stale thumbnail revalidation. The [desktop fixture](development.md#optional-community-services) separately exercises failed replacement images and restoration of original metadata.

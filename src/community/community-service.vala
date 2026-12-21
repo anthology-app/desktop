@@ -191,6 +191,7 @@ namespace Anthology {
         }
 
         private async Json.Node scoped_request (string url, Cancellable cancel, Cancellable scope) throws Error {
+            requests++;
             var token = new Cancellable ();
             ulong caller = cancel.connect (() => { token.cancel (); });
             ulong preference = scope.connect (() => { token.cancel (); });
@@ -201,6 +202,7 @@ namespace Anthology {
             } finally {
                 if (caller != 0) cancel.disconnect (caller);
                 if (preference != 0) scope.disconnect (preference);
+                request_finished ();
             }
         }
 
@@ -243,10 +245,17 @@ namespace Anthology {
             return false;
         }
 
+        private static bool votes_endpoint (string url) {
+            return url.has_prefix ("https://returnyoutubedislikeapi.com/");
+        }
+
+        internal bool rate_limited (string url) {
+            return get_monotonic_time () < (votes_endpoint (url) ? votes_retry : sponsor_retry);
+        }
+
         public virtual async Json.Node get_json (string url, Cancellable cancel) throws Error {
-            bool votes = url.has_prefix ("https://returnyoutubedislikeapi.com/");
-            if (get_monotonic_time () < (votes ? votes_retry : sponsor_retry))
-                throw new IOError.BUSY ("Community service rate limited");
+            if (closing) throw new IOError.CANCELLED ("Community service closed");
+            if (rate_limited (url)) throw new IOError.BUSY ("Community service rate limited");
             var token = new Cancellable ();
             var scope = lifetime;
             ulong handler = cancel.connect (() => { token.cancel (); });
@@ -256,14 +265,14 @@ namespace Anthology {
             try {
                 NetworkProxy.configure_session (session);
                 var message = new Soup.Message ("GET", url);
-                message.add_flags (Soup.MessageFlags.NO_REDIRECT);
+                message.add_flags (Soup.MessageFlags.NO_REDIRECT | Soup.MessageFlags.COLLECT_METRICS);
                 var input = yield session.send_async (message, Priority.LOW, token);
                 try {
                     if (message.status_code == 404) return new Json.Node (Json.NodeType.NULL);
                     if (message.status_code == 429 || message.status_code == 503) {
                         int64 delay = retry_delay (message.response_headers.get_one ("Retry-After"));
                         int64 until = get_monotonic_time () + delay * TimeSpan.SECOND;
-                        if (votes) votes_retry = int64.max (votes_retry, until);
+                        if (votes_endpoint (url)) votes_retry = int64.max (votes_retry, until);
                         else sponsor_retry = int64.max (sponsor_retry, until);
                     }
                     if (message.status_code != 200) throw new IOError.FAILED ("Community service unavailable");
@@ -275,6 +284,12 @@ namespace Anthology {
                             throw new IOError.INVALID_DATA ("Community response exceeds limit");
                         bytes.append (chunk.get_data ());
                     }
+                    // An orderly early EOF can leave a parseable JSON prefix.
+                    // Content-Length counts transferred bytes before decompression.
+                    if (message.response_headers.get_encoding () == Soup.Encoding.CONTENT_LENGTH &&
+                        message.get_metrics ().get_response_body_bytes_received () <
+                            message.response_headers.get_content_length ())
+                        throw new IOError.PARTIAL_INPUT ("Incomplete community response");
                     bytes.append ({0});
                     if (has_escaped_nul ((string) bytes.data))
                         throw new IOError.INVALID_DATA ("Invalid community response string");
@@ -434,9 +449,14 @@ namespace Anthology {
                 pool.pending[id] = request;
                 fetch.begin (pool, request, id, deferred);
             } else if (!deferred) pool.budget.prioritize (request.token);
-            yield request.wait (cancel);
-            if (closing || pool.cache[id] != request) throw new IOError.CANCELLED ("Community request superseded");
-            return request;
+            // Fetch completion wakes each consumer on its own source. Keep
+            // shutdown pending until those sources have also disconnected.
+            requests++;
+            try {
+                yield request.wait (cancel);
+                if (closing || pool.cache[id] != request) throw new IOError.CANCELLED ("Community request superseded");
+                return request;
+            } finally { request_finished (); }
         }
 
         public async VideoBranding branding (string id, Cancellable cancel, bool deferred = false) throws Error {
@@ -496,7 +516,14 @@ namespace Anthology {
             if (dearrow_thumbnails) ArtworkCache.cancel_community ();
             session.abort ();
             if (requests > 0) {
-                ulong handler = drained.connect (() => { close.callback (); });
+                // The last request emits drained from its finally block.
+                // Resume after its cancellation has reached the caller.
+                var context = MainContext.ref_thread_default ();
+                ulong handler = drained.connect (() => {
+                    var resume = new IdleSource ();
+                    resume.set_callback (() => { close.callback (); return Source.REMOVE; });
+                    resume.attach (context);
+                });
                 yield;
                 disconnect (handler);
             }
