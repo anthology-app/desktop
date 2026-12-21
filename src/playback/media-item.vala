@@ -254,7 +254,7 @@ namespace Anthology {
             if (done) return;
             var context = MainContext.ref_thread_default ();
             bool queued = false;
-            SourceFunc wake = () => {
+            SourceFunc? wake = () => {
                 if (!queued) {
                     queued = true;
                     var idle = new IdleSource ();
@@ -273,6 +273,8 @@ namespace Anthology {
             yield;
             disconnect (completion);
             if (cancellation != null) cancellation.destroy ();
+            // The wake delegate captures its own closure and the pending response.
+            wake = null;
             if (cancel != null) cancel.set_error_if_cancelled ();
         }
     }

@@ -88,35 +88,13 @@ namespace Anthology {
         }
     }
 
-    private class ArtworkRequest : Object {
-        public signal void completed ();
+    private class ArtworkRequest : ProviderCompletion {
         public Cancellable cancel = new Cancellable ();
         public Gdk.Texture? texture;
         public Error? error;
         public int waiters;
         public bool background;
-        public bool done;
         public uint64 generation;
-
-        public async void wait (Cancellable? caller) throws Error {
-            if (done) return;
-            // Both completion and cancellation resume on the caller's main context.
-            bool queued = false;
-            SourceFunc wake = () => {
-                if (!queued) {
-                    queued = true;
-                    Idle.add (() => { wait.callback (); return Source.REMOVE; });
-                }
-                return Source.REMOVE;
-            };
-            ulong completion = completed.connect (() => { wake (); });
-            ulong cancellation = caller == null ? 0 : caller.connect (() => { wake (); });
-            if (done) wake ();
-            yield;
-            disconnect (completion);
-            if (caller != null && cancellation != 0) caller.disconnect (cancellation);
-            if (caller != null) caller.set_error_if_cancelled ();
-        }
     }
 
     // Only public artwork is persisted. Metadata contains validators and timestamps,
@@ -369,9 +347,8 @@ namespace Anthology {
                     active--;
                 }
             } catch (Error e) { job.error = e; }
-            job.done = true;
             if (requests[uri] == job) requests.remove (uri);
-            job.completed ();
+            job.mark_completed ();
         }
 
         private static async void resolve_download (DownloadArtwork download, ArtworkRequest job) throws Error {
@@ -436,7 +413,7 @@ namespace Anthology {
                 touch_disk.begin (uri, job.generation);
                 if (get_real_time () - checked_at >= MAX_AGE && network_enabled) {
                     job.background = true;
-                    job.texture = texture; job.done = true; job.completed ();
+                    job.texture = texture; job.mark_completed ();
                 }
             }
             bool changed = false;
