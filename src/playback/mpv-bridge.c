@@ -1,5 +1,10 @@
+#define _GNU_SOURCE
 #include "mpv-bridge.h"
+#include <dirent.h>
+#include <unistd.h>
 #include <mpv/client.h>
+#include <libavformat/avio.h>
+#include <libavutil/opt.h>
 #include <mpv/stream_cb.h>
 #include <mpv/render_gl.h>
 #include <epoxy/gl.h>
@@ -37,6 +42,7 @@ struct AnthologyPlayer {
     gboolean replacing;
     gboolean awaiting_start;
     gboolean split_audio;
+    gboolean prefer_lavf;
     gboolean monitor_split;
     uint64_t stream_probe;
     double next_stream_probe;
@@ -193,7 +199,8 @@ static AnthologyPlayer *create_player(const char *audio_output, gboolean sample)
         {"audio-display", "no"}, {"sub-auto", "no"}, {"resume-playback", "no"},
         {"audio-client-name", "Anthology"}, {"title", "${media-title}"}, {"force-media-title", "Anthology"},
         // Bounded ranges avoid servers throttling a single open-ended request.
-        {"stream-lavf-o", "request_size=1048576,multiple_requests=1,short_seek_size=1048576"},
+        {"stream-lavf-o", "request_size=4194304,multiple_requests=1,short_seek_size=1048576,"
+                          "reconnect=1,reconnect_on_http_error=5xx,reconnect_delay_max=2,reconnect_max_retries=2"},
         {"demuxer-cache-unlink-files", "immediate"},
         {"demuxer-lavf-o", "live_start_index=-1"},
         // Copy decoders work with GTK's GL context without platform display interop.
@@ -208,11 +215,16 @@ static AnthologyPlayer *create_player(const char *audio_output, gboolean sample)
     }
     // mpv may select its curl stream driver before trying FFmpeg. Older
     // builds without that driver still honor the FFmpeg dictionary above.
-    int curl_status = mpv_set_option_string(player->handle, "curl-max-request-size", "1MiB");
+    int curl_status = mpv_set_option_string(player->handle, "curl-max-request-size", "4MiB");
     if (curl_status < 0 && curl_status != MPV_ERROR_OPTION_NOT_FOUND) {
         anthology_player_free(player);
         return NULL;
     }
+    // A failed curl range can look like a clean EOF on just one track.
+    // Prefer FFmpeg for recordings only when it can bound HTTP requests.
+    const AVClass *http = avio_protocol_get_class("http");
+    player->prefer_lavf = curl_status >= 0 && http &&
+        av_opt_find(&http, "request_size", NULL, 0, AV_OPT_SEARCH_FAKE_OBJ);
     if (!sample) {
         char *cache_dir = g_build_filename(g_get_user_cache_dir(), "anthology", "video", NULL);
         if (g_file_test("/proc/self/fd", G_FILE_TEST_IS_DIR) && g_mkdir_with_parents(cache_dir, 0700) == 0) {
@@ -479,7 +491,7 @@ static int set_http_headers(AnthologyPlayer *player, const char **headers) {
     return status;
 }
 
-int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers, double start) {
+int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers, double start, gboolean recording) {
     if ((http_source(url) || http_source(audio)) && !has_network_route(player))
         return MPV_ERROR_OPTION_ERROR;
     // A failed asynchronous disable must not carry optional processing into
@@ -494,7 +506,8 @@ int anthology_player_load(AnthologyPlayer *player, const char *url, const char *
     }
     int status = set_http_headers(player, headers);
     if (status < 0) return status;
-    if (!audio && start <= 0) {
+    gboolean use_lavf = recording && player->prefer_lavf && http_source(url);
+    if (!audio && start <= 0 && !use_lavf) {
         const char *command[] = {"loadfile", url, "replace", NULL};
         return anthology_player_command(player, command);
     }
@@ -502,9 +515,13 @@ int anthology_player_load(AnthologyPlayer *player, const char *url, const char *
     // Bind audio and the resume offset to this entry. Separate asynchronous property
     // writes can race with a load, and a global setting survives the entry.
     char offset[G_ASCII_DTOSTR_BUF_SIZE];
-    char *keys[2];
-    mpv_node values[2];
+    char *keys[3];
+    mpv_node values[3];
     mpv_node_list options = {.keys = keys, .values = values};
+    if (use_lavf) {
+        keys[options.num] = "curl-enabled";
+        values[options.num++] = (mpv_node){.format = MPV_FORMAT_STRING, .u.string = "no"};
+    }
     if (audio) {
         keys[options.num] = "audio-files-append";
         values[options.num++] = (mpv_node){.format = MPV_FORMAT_STRING, .u.string = (char *) audio};
@@ -583,24 +600,27 @@ const char *anthology_player_video_cache_directory(AnthologyPlayer *player) {
 }
 
 int64_t anthology_video_cache_bytes(const char *directory) {
-    GDir *descriptors = g_dir_open("/proc/self/fd", 0, NULL);
+    DIR *descriptors = opendir("/proc/self/fd");
     if (!descriptors) return -1;
-    const char *name;
+    int fd = dirfd(descriptors);
     int64_t bytes = 0;
     size_t prefix_length = strlen(directory);
-    // mpv keeps immediately unlinked video and audio caches open. The
-    // demuxer-cache-state property covers only the main stream.
-    while ((name = g_dir_read_name(descriptors))) {
-        char *fd = g_build_filename("/proc/self/fd", name, NULL);
-        char *target = g_file_read_link(fd, NULL);
-        GStatBuf info;
-        if (target && g_str_has_prefix(target, directory) &&
-            target[prefix_length] == '/' && g_stat(fd, &info) == 0 && S_ISREG(info.st_mode))
+    // Only read the directory prefix and its trailing separator. This runs
+    // four times per second and includes every descriptor owned by GTK/mpv.
+    char *prefix = g_malloc(prefix_length + 1);
+    struct dirent *entry;
+    while ((entry = readdir(descriptors))) {
+        if (entry->d_name[0] == '.') continue;
+        ssize_t length = readlinkat(fd, entry->d_name, prefix, prefix_length + 1);
+        if (length != (ssize_t) prefix_length + 1 || prefix[prefix_length] != '/' ||
+            memcmp(prefix, directory, prefix_length) != 0) continue;
+        // Both the main demuxer and separate audio use unlinked files.
+        struct stat info;
+        if (fstatat(fd, entry->d_name, &info, 0) == 0 && S_ISREG(info.st_mode))
             bytes += info.st_size;
-        g_free(target);
-        g_free(fd);
     }
-    g_dir_close(descriptors);
+    g_free(prefix);
+    closedir(descriptors);
     return bytes;
 }
 
@@ -686,6 +706,16 @@ static gboolean split_interrupted(AnthologyPlayer *player, mpv_event *event) {
     return event->error == MPV_ERROR_PROPERTY_UNAVAILABLE && ++player->missing_audio >= 4;
 }
 
+// The observed set is fixed. Reuse the same slots for per-frame updates.
+static void store_number(AnthologyPlayer *player, const char *name, double number) {
+    double *slot = g_hash_table_lookup(player->numbers, name);
+    if (!slot) {
+        slot = g_new(double, 1);
+        g_hash_table_insert(player->numbers, g_strdup(name), slot);
+    }
+    *slot = number;
+}
+
 int anthology_player_poll(AnthologyPlayer *player) {
     int state = player->normalization_events;
     player->normalization_events = 0;
@@ -722,27 +752,26 @@ int anthology_player_poll(AnthologyPlayer *player) {
                 player->decoder = property->format == MPV_FORMAT_STRING && property->data ?
                     g_strdup(*(char **) property->data) : NULL;
             } else {
-                double *value = g_new0(double, 1);
-                if (property->format == MPV_FORMAT_DOUBLE && property->data) *value = *(double *) property->data;
-                if (property->format == MPV_FORMAT_FLAG && property->data) *value = *(int *) property->data;
+                double value = 0;
+                if (property->format == MPV_FORMAT_DOUBLE && property->data) value = *(double *) property->data;
+                if (property->format == MPV_FORMAT_FLAG && property->data) value = *(int *) property->data;
                 // A queued "unavailable" notification from the old file can
                 // follow FILE_LOADED without another change on the new file.
                 if (property->format == MPV_FORMAT_NONE && !player->replacing &&
                     (g_str_equal(property->name, "audio-params/channel-count") ||
                      g_str_equal(property->name, "video-params/w") || g_str_equal(property->name, "video-params/h") ||
                      g_str_equal(property->name, "duration") || g_str_equal(property->name, "time-pos"))) {
-                    int status = mpv_get_property(player->handle, property->name, MPV_FORMAT_DOUBLE, value);
+                    int status = mpv_get_property(player->handle, property->name, MPV_FORMAT_DOUBLE, &value);
                     // Retain the last playhead and duration for EOF recovery.
                     if (status < 0 && (g_str_equal(property->name, "time-pos") || g_str_equal(property->name, "duration"))) {
-                        g_free(value);
                         continue;
                     }
                 }
-                g_hash_table_replace(player->numbers, g_strdup(property->name), value);
+                store_number(player, property->name, value);
                 if (player->monitor_split && !player->seek_pending && property->format == MPV_FORMAT_DOUBLE &&
-                    g_str_equal(property->name, "time-pos") && *value >= player->next_stream_probe &&
-                    *value + 3 < anthology_player_number(player, "duration")) {
-                    player->next_stream_probe = *value + 1;
+                    g_str_equal(property->name, "time-pos") && value >= player->next_stream_probe &&
+                    value + 3 < anthology_player_number(player, "duration")) {
+                    player->next_stream_probe = value + 1;
                     mpv_get_property_async(player->handle, ++player->stream_probe, "audio-pts", MPV_FORMAT_DOUBLE);
                     if (anthology_player_number(player, "demuxer-cache-duration") <= 0)
                         mpv_get_property_async(player->handle, VIDEO_PROBE_BASE | player->stream_probe,
@@ -770,16 +799,15 @@ int anthology_player_poll(AnthologyPlayer *player) {
             // seekability available now so the first resume seek is not lost.
             const char *names[] = {"time-pos", "duration", "speed", "volume", "audio-params/channel-count", "video-params/w", "video-params/h"};
             for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
-                double *value = g_new0(double, 1);
-                mpv_get_property(player->handle, names[i], MPV_FORMAT_DOUBLE, value);
-                g_hash_table_replace(player->numbers, g_strdup(names[i]), value);
+                double value = 0;
+                mpv_get_property(player->handle, names[i], MPV_FORMAT_DOUBLE, &value);
+                store_number(player, names[i], value);
             }
             const char *flags[] = {"seekable", "pause", "paused-for-cache"};
             for (size_t i = 0; i < G_N_ELEMENTS(flags); i++) {
                 int flag = 0;
                 mpv_get_property(player->handle, flags[i], MPV_FORMAT_FLAG, &flag);
-                double *value = g_new(double, 1); *value = flag;
-                g_hash_table_replace(player->numbers, g_strdup(flags[i]), value);
+                store_number(player, flags[i], flag);
             }
             state |= 1;
         }
@@ -788,11 +816,9 @@ int anthology_player_poll(AnthologyPlayer *player) {
         if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
             if (player->seek_pending && player->seek_started) {
                 // The observed time-pos may still be queued behind this event.
-                double *value = g_new(double, 1);
-                if (mpv_get_property(player->handle, "time-pos", MPV_FORMAT_DOUBLE, value) >= 0)
-                    g_hash_table_replace(player->numbers, g_strdup("time-pos"), value);
-                else
-                    g_free(value);
+                double value;
+                if (mpv_get_property(player->handle, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0)
+                    store_number(player, "time-pos", value);
                 player->seek_pending = FALSE;
             }
             player->normalization_chain_error = 0;
@@ -838,9 +864,7 @@ int anthology_player_poll(AnthologyPlayer *player) {
             // Keep the requested position available to the recovery handler.
             if (player->seek_pending && (end->reason == MPV_END_FILE_REASON_EOF ||
                                          end->reason == MPV_END_FILE_REASON_ERROR)) {
-                double *target = g_new(double, 1);
-                *target = player->seek_target;
-                g_hash_table_replace(player->numbers, g_strdup("time-pos"), target);
+                store_number(player, "time-pos", player->seek_target);
             }
             player->seek_pending = FALSE;
             if (end->reason == MPV_END_FILE_REASON_ERROR) {

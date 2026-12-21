@@ -320,7 +320,7 @@ namespace Anthology {
             configure_video_cache (false);
             live = false; set_paused (false);
             begin_load (false);
-            if (native.load ("http://127.0.0.1:%u/fixture.mp4".printf (port), null, {}) < 0)
+            if (native.load ("http://127.0.0.1:%u/fixture.mp4".printf (port), null, {}, 0, true) < 0)
                 throw new IOError.FAILED ("Cannot open local benchmark stream");
         }
 
@@ -351,7 +351,7 @@ namespace Anthology {
             configure_video_cache (video != null && !live && prepared_video_cache_budget > 0 && !network_monitor.network_metered);
             set_paused (paused);
             begin_load (true);
-            if (native.load (video ?? audio, video == null ? null : audio, fields, take_start ()) < 0) {
+            if (native.load (video ?? audio, video == null ? null : audio, fields, take_start (), video != null && !live) < 0) {
                 native_network = false;
                 stop_video_cache_checks ();
                 throw new IOError.FAILED ("Cannot load resolved media");

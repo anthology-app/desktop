@@ -21,6 +21,10 @@ gboolean anthology_test_video_driver(const char *name) {
 gboolean anthology_test_video_bounded_ranges(void) {
     int curl = 0;
     if (mpv_get_property(player, "curl-enabled", MPV_FORMAT_FLAG, &curl) >= 0 && curl) return TRUE;
+    return anthology_test_lavf_ranges();
+}
+
+gboolean anthology_test_lavf_ranges(void) {
     const AVClass *http = avio_protocol_get_class("http");
     return http && av_opt_find(&http, "request_size", NULL, 0, AV_OPT_SEARCH_FAKE_OBJ) != NULL;
 }

@@ -8,6 +8,8 @@ private extern int player_flag (string name);
 private extern bool select_driver (string name);
 [CCode (cname = "anthology_test_video_bounded_ranges", cheader_filename = "playback-cache-properties.h")]
 private extern bool supports_bounded_ranges ();
+[CCode (cname = "anthology_test_lavf_ranges", cheader_filename = "playback-cache-properties.h")]
+private extern bool supports_lavf_ranges ();
 
 private async void wait_ms (uint milliseconds = 10) {
     Timeout.add (milliseconds, () => { wait_ms.callback (); return Source.REMOVE; }); yield;
@@ -19,6 +21,9 @@ private class VideoFixture : Object {
     public int requests;
     public int audio_requests;
     public bool unbounded;
+    public bool inject_failure;
+    public int video_attempts;
+    public int audio_attempts;
     public int64 largest_range;
     private Bytes video;
     private Bytes audio;
@@ -66,6 +71,14 @@ private class VideoFixture : Object {
                 } else unbounded = true;
             } else unbounded = true;
             if (start >= size || end < start) { message.set_status (416, null); return; }
+            // The second range fails once on each independent connection.
+            if (inject_failure && start == 4 * 1024 * 1024) {
+                int attempts = audio_file ? ++audio_attempts : ++video_attempts;
+                if (attempts == 1) {
+                    message.set_status (503, null);
+                    return;
+                }
+            }
             message.set_status (partial ? 206 : 200, null);
             message.get_response_headers ().set_content_type (audio_file ? "audio/wav" : "application/octet-stream", null);
             message.get_response_headers ().replace ("Accept-Ranges", "bytes");
@@ -78,15 +91,18 @@ private class VideoFixture : Object {
     }
 }
 
-private async void exercise (bool long_video, string driver) throws Error {
-    var fixture = new VideoFixture (long_video ? 400 : 120);
+private async void exercise (bool long_video, string driver, bool recovery) throws Error {
+    if (recovery && !supports_lavf_ranges ()) { Test.skip ("FFmpeg lacks bounded HTTP requests"); return; }
+    bool test_ranges = recovery || driver != "auto";
+    var fixture = test_ranges ? new VideoFixture (400, 160, 90) : new VideoFixture (long_video ? 400 : 120);
     var player = new NativePlayer ("null"); assert (player != null);
     if (!select_driver (driver)) { Test.skip ("The installed libmpv has no curl transport"); return; }
+    fixture.inject_failure = recovery;
     assert (player.command ({"set", "vo", "null"}) >= 0);
     assert (player.command ({"set", "pause", "yes"}) >= 0);
     assert (player.configure_proxy ("") >= 0);
     assert (player.configure_video_cache (true) >= 0);
-    assert (player.load (fixture.url + "video.y4m", fixture.url + "audio.wav", {}) >= 0);
+    assert (player.load (fixture.url + "video.y4m", fixture.url + "audio.wav", {}, 0, recovery) >= 0);
     bool loaded = false;
     int64 deadline = get_monotonic_time () + 10 * 1000000;
     while (get_monotonic_time () < deadline) {
@@ -95,6 +111,7 @@ private async void exercise (bool long_video, string driver) throws Error {
         // File loading and read-ahead can finish before the audio decoder is
         // initialized, particularly when other fixtures are running in CI.
         if (loaded && fixture.audio_requests > 0 && player_number ("audio-params/channel-count") == 1 &&
+            (!recovery || (fixture.video_attempts >= 2 && fixture.audio_attempts >= 2)) &&
             (long_video ? player_number ("demuxer-cache-duration") >= 295 :
             player_flag ("demuxer-cache-state/eof-cached") != 0)) break;
         yield wait_ms ();
@@ -123,8 +140,12 @@ private async void exercise (bool long_video, string driver) throws Error {
         assert (fixture.requests == requests);
     }
     if (supports_bounded_ranges ()) {
-        assert (!fixture.unbounded && fixture.largest_range <= 1024 * 1024);
-        if (long_video) assert (fixture.requests > 2);
+        assert (!fixture.unbounded && fixture.largest_range <= 4 * 1024 * 1024);
+        if (test_ranges) assert (fixture.requests > 2);
+    }
+    if (recovery) {
+        Test.message ("Second range attempts: video %d, audio %d", fixture.video_attempts, fixture.audio_attempts);
+        assert (fixture.video_attempts >= 2 && fixture.audio_attempts >= 2);
     }
     assert (player.command ({"stop"}) >= 0);
     for (int i = 0; i < 100 && player_number ("demuxer-cache-state/file-cache-bytes") > 0; i++) yield wait_ms ();
@@ -134,6 +155,30 @@ private async void exercise (bool long_video, string driver) throws Error {
     for (int i = 0; i < 100 && (player_flag ("cache-on-disk") != 0 || player_number ("cache-secs") != 20); i++) yield wait_ms ();
     assert (player_flag ("cache-on-disk") == 0 && player_number ("cache-secs") == 20);
     player.shutdown (); fixture.server.disconnect ();
+}
+
+private void cache_accounting () throws Error {
+    string root = DirUtils.make_tmp ("anthology-cache-XXXXXX");
+    string directory = Path.build_filename (root, "video");
+    string sibling = directory + "-other";
+    assert (DirUtils.create (directory, 0700) == 0 && DirUtils.create (sibling, 0700) == 0);
+    string first = Path.build_filename (directory, "video");
+    string second = Path.build_filename (directory, "audio");
+    string unrelated = Path.build_filename (sibling, "video");
+    FileUtils.set_contents (first, "12345");
+    FileUtils.set_contents (second, "123");
+    FileUtils.set_contents (unrelated, "123456789");
+    var video = FileStream.open (first, "r");
+    var audio = FileStream.open (second, "r");
+    var other = FileStream.open (unrelated, "r");
+    assert (video != null && audio != null && other != null);
+    foreach (string path in new string[] {first, second, unrelated}) FileUtils.unlink (path);
+    assert (NativePlayer.video_cache_bytes (directory) == 8);
+    audio = null;
+    assert (NativePlayer.video_cache_bytes (directory) == 5);
+    video = null;
+    assert (NativePlayer.video_cache_bytes (directory) == 0);
+    DirUtils.remove (sibling); DirUtils.remove (directory); DirUtils.remove (root);
 }
 
 private async void exercise_budget () throws Error {
@@ -276,9 +321,9 @@ private async void switch_video_audio () throws Error {
     player.shutdown (); fixture.server.disconnect ();
 }
 
-private void run_case (bool rolling, string driver = "auto") {
+private void run_case (bool rolling, string driver = "auto", bool recovery = false) {
     var loop = new MainLoop ();
-    exercise.begin (rolling, driver, (source, result) => {
+    exercise.begin (rolling, driver, recovery, (source, result) => {
         try { exercise.end (result); } catch (Error e) { error ("Video buffer fixture: %s", e.message); }
         loop.quit ();
     }); loop.run ();
@@ -291,8 +336,9 @@ int main (string[] args) {
     Intl.setlocale (LocaleCategory.NUMERIC, "C");
     Test.add_func ("/video-buffer/short-video-complete", () => { run_case (false); });
     Test.add_func ("/video-buffer/five-minute-window", () => { run_case (true); });
-    Test.add_func ("/video-buffer/ranges-ffmpeg", () => { run_case (false, "ffmpeg"); });
-    Test.add_func ("/video-buffer/ranges-curl", () => { run_case (false, "curl"); });
+    Test.add_func ("/video-buffer/ranges-ffmpeg", () => { run_case (true, "ffmpeg"); });
+    Test.add_func ("/video-buffer/range-recovery", () => { run_case (true, "auto", true); });
+    Test.add_func ("/video-buffer/ranges-curl", () => { run_case (true, "curl"); });
     Test.add_func ("/video-buffer/truncated-video", () => {
         if (Environment.find_program_in_path ("ffmpeg") == null) { Test.skip ("ffmpeg unavailable"); return; }
         var loop = new MainLoop ();
@@ -307,6 +353,9 @@ int main (string[] args) {
             try { switch_video_audio.end (result); } catch (Error e) { error ("Video audio fixture: %s", e.message); }
             loop.quit ();
         }); loop.run ();
+    });
+    Test.add_func ("/video-buffer/cache-accounting", () => {
+        try { cache_accounting (); } catch (Error e) { error ("Video cache accounting: %s", e.message); }
     });
     Test.add_func ("/video-buffer/disk-budget", () => {
         var loop = new MainLoop ();

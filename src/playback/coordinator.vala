@@ -71,6 +71,7 @@ namespace Anthology {
         private int lowering_from = -1;
         private int last_video_height;
         private uint buffering_timer;
+        private Cancellable? quality_request;
         private bool remote_on_demand_video;
         internal bool playback_ready { get { return loaded && playback_has_restart; } }
         public bool remember_playback { get; private set; default = true; }
@@ -118,6 +119,8 @@ namespace Anthology {
         private string? activity_override_id;
         private string? activity_override_mode;
         private Provider provider;
+        private bool trace_playback = Environment.get_variable ("ANTHOLOGY_PLAYBACK_TIMING") == "1";
+        private int64 buffering_started;
         private int64 startup_started;
         private int64 startup_stage;
         private bool startup_ready;
@@ -131,11 +134,24 @@ namespace Anthology {
         private void trace_startup (string stage) {
             if (startup_started == 0) return;
             int64 now = get_monotonic_time ();
-            if (Environment.get_variable ("ANTHOLOGY_PLAYBACK_TIMING") == "1")
+            if (trace_playback)
                 stderr.printf ("Playback startup: %s %.1f ms (total %.1f ms)\n", stage,
                     (now - startup_stage) / 1000.0, (now - startup_started) / 1000.0);
             startup_stage = now;
         }
+
+        private void trace_buffering () {
+            if (!trace_playback) return;
+            if (backend.buffering && loaded && buffering_started == 0) {
+                buffering_started = get_monotonic_time ();
+                stderr.printf ("Playback buffering started (%.1f s ahead)\n", backend.buffered_seconds);
+            } else if ((!backend.buffering || !loaded) && buffering_started != 0) {
+                stderr.printf ("Playback buffering ended after %.1f ms (%.1f s ahead)\n",
+                    (get_monotonic_time () - buffering_started) / 1000.0, backend.buffered_seconds);
+                buffering_started = 0;
+            }
+        }
+
         private Cancellable cancel = new Cancellable ();
         private Cancellable? resolution_cancel;
         private uint64 selection_generation;
@@ -234,6 +250,7 @@ namespace Anthology {
                 changed ();
             });
             changed.connect (() => {
+                trace_buffering ();
                 watch_buffering ();
                 if (busy || closing || suspended) clear_handoff ();
                 if (pending_failure != null && !busy) {
@@ -271,6 +288,7 @@ namespace Anthology {
             // Allow for rounded metadata and the last time-pos notification.
             if (duration <= position + 5 || (position == 0 && !backend.uses_native_network && active_cache_uri == null))
                 return false;
+            if (trace_playback) stderr.printf ("Playback interrupted by early EOF\n");
             recover_interruption ();
             return true;
         }
@@ -295,13 +313,17 @@ namespace Anthology {
                 return;
             }
             progress_ticks = 0;
-            if (get_monotonic_time () - progress_time >= (opening ? 45 : 20) * TimeSpan.SECOND)
+            if (get_monotonic_time () - progress_time >= (opening ? 45 : 20) * TimeSpan.SECOND) {
+                if (trace_playback) stderr.printf ("Playback stalled during %s\n", opening ? "opening" : "playback");
                 recover_interruption ();
+            }
         }
 
         private void handle_failure (PlaybackFailure reason) {
             if (closing || load_selection != selection_generation || (!loaded && !opening)) return;
             if (busy) { pending_failure = reason; return; }
+            if (trace_playback) stderr.printf ("Playback failure %s (%.1f s ahead)\n",
+                reason.to_string (), backend.buffered_seconds);
             if (loaded) {
                 last_position = playback_position ();
                 desired_paused = backend.paused;
@@ -403,7 +425,16 @@ namespace Anthology {
 
         private void cancel_recovery () {
             if (recovery_timer != 0) { Source.remove (recovery_timer); recovery_timer = 0; }
+            cancel_quality_change ();
+        }
+
+        private void cancel_quality_change () {
             if (buffering_timer != 0) { Source.remove (buffering_timer); buffering_timer = 0; }
+            if (quality_request != null) {
+                var token = quality_request;
+                quality_request = null;
+                token.cancel ();
+            }
         }
 
         private void reset_automatic_quality () {
@@ -438,6 +469,7 @@ namespace Anthology {
             int height = lower_height ();
             if (height == 0) return false;
             lowering_from = automatic_height;
+            if (trace_playback) stderr.printf ("Playback lowering automatic quality to %dp\n", height);
             automatic_height = height;
             automatic_steps++;
             return true;
@@ -449,14 +481,39 @@ namespace Anthology {
 
         private void watch_buffering () {
             if (!quality_stalled ()) {
-                if (buffering_timer != 0) { Source.remove (buffering_timer); buffering_timer = 0; }
-            } else if (buffering_timer == 0) {
+                cancel_quality_change ();
+            } else if (buffering_timer == 0 && quality_request == null) {
                 buffering_timer = Timeout.add (AUTOMATIC_BUFFERING_SECONDS * 1000, () => {
                     buffering_timer = 0;
-                    if (quality_stalled () && step_down_quality ()) retry.begin (true);
+                    if (quality_stalled ()) prepare_lower_quality.begin ();
                     return Source.REMOVE;
                 });
             }
+        }
+
+        // Keep the current demuxers and buffered packets alive while yt-dlp
+        // looks for a lower format. A recovered stream wins the race.
+        private async void prepare_lower_quality () {
+            int height = lower_height ();
+            var item = current_item;
+            if (height == 0 || item == null) return;
+            var token = new Cancellable ();
+            quality_request = token;
+            var prepared = new PreparedSelection ();
+            try {
+                prepared.result = yield request_stream (mode, item, "resolve_video", height, false,
+                    recovery_attempts > 0, token);
+            } catch (Error e) {
+                // The current stream can still recover. Leave a frozen playhead
+                // to the normal bounded interruption handler.
+                if (!token.is_cancelled () && e is HelperError.UNAVAILABLE)
+                    automatic_steps = AUTOMATIC_QUALITY_STEPS;
+                return;
+            } finally {
+                if (quality_request == token) quality_request = null;
+            }
+            if (token.is_cancelled () || !quality_stalled () || lower_height () != height) return;
+            if (step_down_quality ()) yield retry_media (true, null, prepared);
         }
 
         private void schedule_recovery () {
@@ -1706,12 +1763,16 @@ namespace Anthology {
         }
 
         public async void retry (bool automatic = false, bool? paused = null) {
+            yield retry_media (automatic, paused, null);
+        }
+
+        private async void retry_media (bool automatic, bool? paused, PreparedSelection? prepared) {
             if (busy || closing || current_item == null) return;
             uint64 serial = selection_generation;
             cancel_video_autoplay ();
             preloader.suspend ();
             preloader.forget (current_item.id);
-            provider.invalidate_resolution (operation_for (mode, current_item), current_item.id);
+            if (prepared == null) provider.invalidate_resolution (operation_for (mode, current_item), current_item.id);
             begin_startup ();
             cancel_recovery ();
             if (!automatic) {
@@ -1734,7 +1795,7 @@ namespace Anthology {
                 yield persist (mode);
                 if (serial != selection_generation) throw new IOError.CANCELLED ("Selection superseded");
                 trace_startup ("library-retry");
-                try { yield resolve (automatic && mode == "music"); }
+                try { yield resolve (automatic && mode == "music", prepared); }
                 catch (HelperError.UNAVAILABLE e) {
                     // A strict ceiling may exclude every format offered for
                     // this clip. Restore the previous cap once for this item.
@@ -2200,8 +2261,10 @@ namespace Anthology {
                 double target = double.max (0, seconds);
                 if (backend.duration > 0) target = double.min (target, backend.duration);
                 resume = 0;
+                cancel_quality_change ();
                 backend.seek (target); seeked (target);
                 reset_progress ();
+                watch_buffering ();
             }
         }
 
