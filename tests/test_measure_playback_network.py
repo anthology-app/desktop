@@ -1,12 +1,12 @@
 """Exercise the benchmark's HTTP origin without libmpv, providers or a display."""
 
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 
-from measure_playback_network import FixtureServer
+from measure_playback_network import FixtureServer, failure_class
 
 
 class FixtureTest(unittest.TestCase):
@@ -51,6 +51,10 @@ class FixtureTest(unittest.TestCase):
             self.assertEqual(status, 416)
             self.assertEqual(headers["Content-Range"], "bytes */262144")
             self.assertFalse(data)
+        report = self.server.report()
+        self.assertEqual(report["requests"], 6)
+        self.assertEqual(report["range_requests"], 6)
+        self.assertTrue(all(row["range"] == "invalid" and row["status"] == 416 for row in report["trace"]))
 
     def test_shutdown_during_body_delay(self):
         self.server.delay_ms = 60000
@@ -71,6 +75,53 @@ class FixtureTest(unittest.TestCase):
         self.assertFalse(data)
         self.assertEqual(self.request()[2], self.contents)
         self.assertEqual(self.server.report()["stalls"], 1)
+
+    def test_http_failures_then_restoration(self):
+        for fault in ("403", "416", "429", "500", "503"):
+            self.server.fault = fault
+            status, headers, body = self.request("bytes=0-")
+            self.assertEqual(status, int(fault))
+            self.assertEqual(headers["Content-Length"], "0")
+            self.assertFalse(body)
+        self.server.fault_count = 5
+        self.assertEqual(self.request("bytes=0-")[2], self.contents)
+        self.assertEqual(self.server.report()["injections"], 5)
+
+    def test_invalid_and_ignored_ranges(self):
+        self.server.fault = "invalid-range"
+        status, headers, data = self.request("bytes=4-5")
+        self.assertEqual((status, headers["Content-Range"], data), (206, "bytes invalid", self.contents[4:6]))
+        self.server.fault = "ignore-range"
+        status, headers, data = self.request("bytes=4-5")
+        self.assertEqual((status, headers["Content-Range"], data), (200, None, self.contents))
+        self.assertNotIn("Accept-Ranges", headers)
+
+    def test_truncated_response_and_resumed_range(self):
+        self.server.fault = "truncate"
+        self.server.fault_count = 1
+        with self.assertRaises(IncompleteRead) as error:
+            self.request("bytes=0-")
+        prefix = error.exception.partial
+        self.assertEqual(len(prefix), 128 * 1024)
+        self.assertEqual(prefix + self.request(f"bytes={len(prefix)}-")[2], self.contents)
+        self.assertEqual(self.server.report()["bytes_sent"], len(self.contents))
+
+    def test_only_nonzero_ranges_reset(self):
+        self.server.fault = "range-reset"
+        self.server.fault_count = 2
+        self.assertEqual(self.request("bytes=0-")[2], self.contents)
+        for start in (1, 2):
+            with self.assertRaises(ConnectionResetError):
+                self.request(f"bytes={start}-")
+        self.server.next_rate = 16384
+        self.assertEqual(self.request("bytes=3-")[2], self.contents[3:])
+        self.assertEqual(self.server.report()["injections"], 2)
+        self.assertEqual(self.server.report()["rate_changes"], 1)
+
+    def test_diagnostics(self):
+        self.assertEqual(failure_class(1, "Playback error (category=2)"), "playback-category-2")
+        self.assertEqual(failure_class(1, "No restart after seek"), "no-restart")
+        self.assertEqual(failure_class(-6, "No restart after seek"), "signal")
 
 
 if __name__ == "__main__":

@@ -33,7 +33,8 @@ for inspection. Remove that temporary directory when finished.
 Each GET delivers up to 32 KiB at a time, with a delay before the first
 body byte and optional interruption after 128 KiB of that response. The
 connection stays open and resumes at the same rate. This models a delivery
-stall. TCP disconnections remain outside this test. The rate applies per response. On seek the
+stall. The [fault scenarios](#transport-faults) also support TCP disconnections.
+The rate applies per response. On seek the
 decoder can close a previous connection while the server still has bytes
 in flight. The fixture reports bytes written, range count, last range and
 stall count. The server interrupts pending sleeps and joins handlers on
@@ -119,3 +120,112 @@ The latter logged two stalls per pair. All software runs observed only
 `no` and all automatic runs observed only `vaapi`. These shorter checks
 exercise playback and decoder reporting. The short fixture fits in one
 range per mode.
+
+## Transport faults
+
+Use a private headless Sway session. Run from the repository root with
+`sway`, `swaymsg`, `wtype`, FFmpeg and the development build available.
+The following Bash example keeps only synthetic media and results in a
+temporary directory. Set `scenario` to any argument list in the table.
+
+```bash
+dir=$(mktemp -d)
+echo "$dir"
+ffmpeg -hide_banner -loglevel error -nostdin -f lavfi -i testsrc2=size=1280x720:rate=30 \
+  -t 8 -an -c:v libx264 -threads 4 -preset fast -crf 17 -g 30 -movflags +faststart "$dir/video.mp4"
+scenario=(--fault range-reset --fault-count 2)
+XDG_DATA_HOME="$dir/data" XDG_CACHE_HOME="$dir/cache" XDG_CONFIG_HOME="$dir/config" \
+  ANTHOLOGY_PLAYBACK_TIMING=1 bash packaging/ci/wayland.sh \
+  python tests/measure_playback_network.py build/tests/measure-playback "$dir/video.mp4" \
+  --kib-per-second 1024 --response-delay-ms 0 "${scenario[@]}" >"$dir/report.json" 2>"$dir/events.log"
+```
+
+The first 32 requests record range, status and bytes written. The counters
+cover the whole comparison. A positive fault count restores normal delivery
+after that many injections across both modes. The default keeps injecting.
+Interruptions and rate changes take effect after 128 KiB of each eligible
+response. `range-reset` requires a nonzero offset. Use the trace to check
+whether a seek, read-ahead or retry requested those bytes.
+
+Each row below is one invocation on GTK 4.24.2, mpv 0.42 and FFmpeg 9.1.
+The file was 5,133,283 bytes. A completed pair observed software and
+`vaapi-copy` with software GL, null audio and a seek to 5.6 s. Other
+outcomes return a nonzero exit code and stop at the first failed mode.
+The playback category is the native bridge result before the coordinator's
+recovery policy. Expected negative cases still produce a JSON report.
+
+| Scenario arguments | GETs | Observation |
+| --- | ---: | --- |
+| `--fault 503 --fault-count 1` | 5 | Retried offset zero, completed pair |
+| `--fault reset --fault-count 1` | 5 | TCP reset, resumed at 131072, completed pair |
+| `--fault truncate --fault-count 1` | 5 | Short body with orderly close, resumed at 131072, completed pair |
+| `--fault range-reset --fault-count 2` | 6 | Seek at byte 3205248, resumed at 3336320 and 3467392, completed pair |
+| `--header-delay-ms 250 --next-kib-per-second 2048` | 4 | Completed pair |
+| `--fault missing-headers` | 1 | Network (1), failed after 15.12 s |
+| `--fault 403` | 1 | Expired stream (2) |
+| `--fault 429` | 1 | Network (1) |
+| `--fault 416` | 1 | Unknown (0), terminal, no dedicated category |
+| `--fault 500` or `--fault 503` | 3 each | Network (1), two transport retries |
+| `--fault ignore-range` | 1 | HTTP 200, sequential playback to EOF, `no-seek` |
+| `--fault invalid-range` | 12 | Invalid Content-Range, 11 requests for the same seek offset, `no-progress` |
+
+The malformed-range case still generated repeated requests within one
+libmpv load. It reached EOF at the requested position without advancing.
+The harness rejected that result. The evidence does not establish which
+transport layer repeated the requests or how other builds behave.
+
+### Failure attribution and related offline tests
+
+Initially HTTP 403 and 429 both surfaced as unknown, bypassing the
+coordinator's retry path. A synthetic trace showed mpv delivering
+`END_FILE`, then `IDLE`, then the FFmpeg status diagnostic. The bridge now
+checks up to 64 immediately queued idle and log events on a load failure.
+It retains the first unrelated event for normal dispatch, including a
+subsequent file start. It stores classifications only. Twelve additional
+invocations per status observed the correct categories. mpv log messages
+have no load ID, so diagnostics delayed beyond this boundary can still
+be unavailable for classification.
+
+```bash
+meson test -C build --print-errorlogs \
+  'controlled HTTP playback fixture and interruption' \
+  'loopback seek progress and premature EOF' \
+  'native playback wakeups and prepared audio' \
+  'video read-ahead disk cache and bounded HTTP ranges' \
+  'prepared transitions and bounded playback recovery' \
+  'early EOF and frozen playback recovery' \
+  'automatic quality during sustained and recovering stalls'
+```
+
+All seven passed. The native mock checks both event orderings. The
+coordinator test simulated re-extraction with a new URL, an unavailable
+lower format and a single replacement load preserving queue occurrence,
+pause, position and subtitles. The split-stream fixture injected one 503
+on each second range and observed exactly two attempts per stream. It
+also tested early video and audio exhaustion independently.
+
+The disk test previously accepted pending seek targets in 0.0–0.1 ms.
+It now waits for restart and unbuffered advancement. After a simulated
+4 MiB cutoff the measured peak reached 12.41 MiB between samples.
+Seeks to 100, 30 and 180 seconds took 956, 1000 and 1000 ms on the
+one-frame-per-second fixture. Open cache bytes returned to zero after
+stop. Synthetic free-space values exercise the 1 GiB reserve, minimum
+64 MiB allocation and 512 MiB cap. No filesystem was filled and no host
+connectivity was changed.
+
+### Final consecutive control series
+
+With the revised bridge, the same 12-second 1080p30 fixture and null audio,
+22 consecutive pairs completed on private GPU-backed Sway. No retries were
+used to select passing pairs. Run the loop above through
+`ANTHOLOGY_HEADLESS_GPU=1 bash packaging/ci/wayland.sh bash` with the
+commands in a script. Rotate the following conditions in table order and
+stop after pair 22. Times pool both modes and require playhead advancement
+after restart. The two historical failures still lack this evidence.
+
+| KiB/s | Delay / stall (ms) | Pairs | Median seek recovery [range] (ms) |
+| ---: | ---: | ---: | ---: |
+| 1024 | 0 / 0 | 6 | 543 [382–725] |
+| 512 | 100 / 750 | 6 | 3855 [3489–4223] |
+| 2048 | 200 / 1500 | 5 | 1977 [1887–2068] |
+| 256 | 450 / 0 | 5 | 6456 [5689–7191] |

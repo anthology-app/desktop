@@ -59,6 +59,11 @@ private class CaptionProvider : FakeProvider {
             throw new HelperError.UNAVAILABLE ("fixture has no matching format");
         }
         var result = yield base.request_page (mode, operation, value, options, cancel);
+        if (operation == "resolve_video") {
+            var stream = new Json.Object ();
+            stream.set_string_member ("url", "https://fixture.invalid/stream/%d".printf (calls));
+            result.get_array_member ("streams").add_object_element (stream);
+        }
         if (operation.has_prefix ("resolve_")) {
             var tracks = new Json.Array ();
             foreach (bool automatic in new bool[] {true, false}) {
@@ -76,12 +81,18 @@ private class CaptionProvider : FakeProvider {
 }
 
 private class AdaptivePlayer : SavedPlayer {
+    public string? stream_url;
     public bool metered;
     public bool stalled;
     public int height = 1080;
     public override bool network_metered { get { return metered; } }
     public override bool buffering { get { return stalled; } }
     public override int video_pixel_height { get { return height; } }
+    public override void load (Json.Object resolution, bool paused = false) {
+        var streams = resolution.get_array_member ("streams");
+        stream_url = streams.get_length () > 0 ? streams.get_object_element (0).get_string_member ("url") : null;
+        base.load (resolution, paused);
+    }
 }
 
 private async void wait_ms (uint milliseconds = 10) {
@@ -305,10 +316,16 @@ private async void automatic_quality_checks () throws Error {
 
     provider.unavailable_height = 480;
     int calls = provider.calls;
+    string? expired = player.stream_url;
+    string? occurrence = c.video.current;
+    int previous_loads = player.loads;
     player.failure_reason = PlaybackFailure.EXPIRED_STREAM;
     player.failed ();
     for (int i = 0; i < 400 && !c.loaded; i++) yield wait_ms ();
     assert (c.loaded && provider.calls == calls + 2 && provider.last_height == 720);
+    assert (expired != null && player.stream_url != expired && player.stream_url != null);
+    assert (c.video.current == occurrence && player.loads == previous_loads + 1);
+    assert (player.caption_url == "https://fixture.invalid/manual");
     assert (player.paused && player.position == 42);
     provider.unavailable_height = -1;
 
@@ -910,6 +927,14 @@ private async void first_playback_checks () throws Error {
 
 int main (string[] args) {
     Test.init (ref args);
+    Test.add_func ("/playback/improvements/video-cache-free-space", () => {
+        const uint64 MIB = 1024 * 1024;
+        assert (MpvBackend.video_cache_budget (0) == 0);
+        assert (MpvBackend.video_cache_budget (1088 * MIB - 1) == 0);
+        assert (MpvBackend.video_cache_budget (1088 * MIB) == 64 * MIB);
+        assert (MpvBackend.video_cache_budget (1152 * MIB) == 128 * MIB);
+        assert (MpvBackend.video_cache_budget (uint64.MAX) == 512 * MIB);
+    });
     Test.add_func ("/playback/improvements/errors", errors);
     Test.add_func ("/playback/improvements/interruption", () => {
         var loop = new MainLoop ();

@@ -443,12 +443,15 @@ namespace Anthology {
                 throw new IOError.FAILED ("Cannot load preloaded song");
         }
 
+        internal static int64 video_cache_budget (uint64 available) {
+            if (available < VIDEO_CACHE_FREE_RESERVE + VIDEO_CACHE_MIN_BYTES) return 0;
+            return (int64) uint64.min ((uint64) VIDEO_CACHE_MAX_BYTES, available - VIDEO_CACHE_FREE_RESERVE);
+        }
+
         private static async int64 available_video_cache (string directory, Cancellable? cancel) {
             try {
                 var info = yield File.new_for_path (directory).query_filesystem_info_async (FileAttribute.FILESYSTEM_FREE, Priority.LOW, cancel);
-                uint64 available = info.get_attribute_uint64 (FileAttribute.FILESYSTEM_FREE);
-                if (available >= VIDEO_CACHE_FREE_RESERVE + VIDEO_CACHE_MIN_BYTES)
-                    return (int64) uint64.min ((uint64) VIDEO_CACHE_MAX_BYTES, available - VIDEO_CACHE_FREE_RESERVE);
+                return video_cache_budget (info.get_attribute_uint64 (FileAttribute.FILESYSTEM_FREE));
             } catch (Error ignored) {} // A smaller memory buffer remains available.
             return 0;
         }

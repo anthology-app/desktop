@@ -145,7 +145,7 @@ private async void exercise (bool long_video, string driver, bool recovery) thro
     }
     if (recovery) {
         Test.message ("Second range attempts: video %d, audio %d", fixture.video_attempts, fixture.audio_attempts);
-        assert (fixture.video_attempts >= 2 && fixture.audio_attempts >= 2);
+        assert (fixture.video_attempts == 2 && fixture.audio_attempts == 2);
     }
     assert (player.command ({"stop"}) >= 0);
     for (int i = 0; i < 100 && player_number ("demuxer-cache-state/file-cache-bytes") > 0; i++) yield wait_ms ();
@@ -215,12 +215,16 @@ private async void exercise_budget () throws Error {
         int64 started = get_monotonic_time ();
         assert (player.command ({"seek", seconds.to_string (), "absolute+exact"}) >= 0);
         bool reached = false;
+        double restart_position = -1;
         for (int i = 0; i < 200; i++) {
-            assert ((player.poll () & 2) == 0);
+            int events = player.poll ();
+            assert ((events & 2) == 0);
+            double position = player.number ("time-pos");
+            if ((events & 8) != 0) restart_position = double.max (seconds, position);
             bool next_buffering = player_flag ("paused-for-cache") != 0;
             if (next_buffering && !buffering) stalls++;
             buffering = next_buffering;
-            if (!buffering && (player.number ("time-pos") - seconds).abs () < 2) {
+            if (restart_position >= 0 && !buffering && position > restart_position && position < seconds + 2) {
                 reached = true;
                 break;
             }

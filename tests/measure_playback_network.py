@@ -6,10 +6,17 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
+
+FAULTS = ("none", "403", "416", "429", "500", "503", "missing-headers",
+          "invalid-range", "ignore-range", "reset", "truncate", "range-reset")
+CHUNK = 32 * 1024
+INTERRUPT_AT = 4 * CHUNK
 
 
 def byte_range(header, size):
@@ -28,12 +35,21 @@ def byte_range(header, size):
 class FixtureServer(http.server.ThreadingHTTPServer):
     daemon_threads = False  # Join request handlers before relinquishing the media file.
 
-    def __init__(self, media, kib_per_second, delay_ms, stall_ms=0):
+    def __init__(self, media, kib_per_second, delay_ms, stall_ms=0, *,
+                 fault="none", fault_count=0, header_delay_ms=0, next_rate=None):
         self.media = media.resolve()
         self.size = media.stat().st_size
         self.kib_per_second = kib_per_second
         self.delay_ms = delay_ms
         self.stall_ms = stall_ms
+        self.header_delay_ms = header_delay_ms
+        self.next_rate = next_rate
+        self.fault = fault
+        self.fault_count = fault_count
+        self.injections = 0
+        self.rate_changes = 0
+        self.requests = 0
+        self.trace = []
         self.range_requests = 0
         self.stalls = 0
         self.bytes_sent = 0
@@ -46,12 +62,40 @@ class FixtureServer(http.server.ThreadingHTTPServer):
         self.stopping.set()
         super().shutdown()
 
+    def begin(self, requested, body):
+        with self.lock:
+            self.requests += 1
+            if requested is not None:
+                self.range_requests += 1
+                self.last_range = requested
+            entry = {"method": "GET" if body else "HEAD", "range": requested,
+                     "status": None, "sent": 0}
+            if len(self.trace) < 32:
+                self.trace.append(entry)
+            return entry
+
+    def inject(self, entry, *choices):
+        with self.lock:
+            if self.fault not in choices or (self.fault_count and self.injections >= self.fault_count):
+                return False
+            entry["fault"] = self.fault
+            self.injections += 1
+            return True
+
     def report(self):
         with self.lock:
             return {
                 "size": self.size,
                 "kib_per_second": self.kib_per_second,
                 "response_delay_ms": self.delay_ms,
+                "header_delay_ms": self.header_delay_ms,
+                "next_kib_per_second": self.next_rate,
+                "rate_changes": self.rate_changes,
+                "fault": self.fault,
+                "fault_count": self.fault_count,
+                "injections": self.injections,
+                "requests": self.requests,
+                "trace": self.trace,
                 "stall_ms": self.stall_ms,
                 "stalls": self.stalls,
                 "range_requests": self.range_requests,
@@ -81,21 +125,47 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
         try:
             start, end = byte_range(request_range, server.size)
         except ValueError:
+            server.begin("invalid", body)["status"] = 416
             self.send_response(416)
             self.send_header("Content-Range", f"bytes */{server.size}")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if request_range is not None:
-            with server.lock:
-                server.range_requests += 1
-                server.last_range = [start, end]
-        self.send_response(206 if request_range is not None else 200)
+        partial = request_range is not None
+        entry = server.begin([start, end] if partial else None, body)
+        try:
+            self.respond(entry, start, end, partial, body)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            entry["peer_closed"] = True  # Seek or stop during header or body delivery.
+
+    def respond(self, entry, start, end, partial, body):
+        server = self.server
+        if server.stopping.wait(server.header_delay_ms / 1000):
+            return
+        if body and server.inject(entry, "missing-headers"):
+            # Hold until the client's own network timeout or server shutdown.
+            server.stopping.wait()
+            return
+        if body and server.inject(entry, "403", "416", "429", "500", "503"):
+            entry["status"] = int(server.fault)
+            self.send_response(entry["status"])
+            if server.fault == "416":
+                self.send_header("Content-Range", f"bytes */{server.size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if body and partial and server.inject(entry, "ignore-range"):
+            partial = False
+            start, end = 0, server.size - 1
+        entry["status"] = 206 if partial else 200
+        self.send_response(entry["status"])
         self.send_header("Content-Type", "video/mp4")
-        self.send_header("Accept-Ranges", "bytes")
+        if "fault" not in entry:
+            self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
-        if request_range is not None:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{server.size}")
+        if partial:
+            invalid = body and server.inject(entry, "invalid-range")
+            self.send_header("Content-Range", "bytes invalid" if invalid else f"bytes {start}-{end}/{server.size}")
         self.end_headers()
         if not body or server.stopping.wait(server.delay_ms / 1000):
             return
@@ -103,26 +173,53 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
         with server.media.open("rb") as source:
             source.seek(start)
             deadline = time.monotonic()
-            sent = 0
-            try:
-                while remaining and not server.stopping.is_set():
-                    data = source.read(min(32 * 1024, remaining))
-                    if not data:
-                        break
-                    self.wfile.write(data)
-                    sent += len(data)
+            rate = server.kib_per_second
+            while remaining and not server.stopping.is_set():
+                data = source.read(min(CHUNK, remaining))
+                if not data:
+                    break
+                self.wfile.write(data)
+                entry["sent"] += len(data)
+                with server.lock:
+                    server.bytes_sent += len(data)
+                remaining -= len(data)
+                if not remaining:
+                    break
+                deadline += len(data) / (1024 * rate)
+                if entry["sent"] == INTERRUPT_AT:
+                    if server.inject(entry, "truncate"):
+                        return  # Orderly FIN with an outstanding Content-Length.
+                    if server.inject(entry, "reset") or (start > 0 and server.inject(entry, "range-reset")):
+                        # Close with TCP RST instead of the normal HTTP shutdown.
+                        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                        self.connection.close()
+                        return
                     with server.lock:
-                        server.bytes_sent += len(data)
-                    remaining -= len(data)
-                    if remaining:
-                        deadline += len(data) / (1024 * server.kib_per_second)
-                        if sent == 128 * 1024 and server.stall_ms:
-                            with server.lock:
-                                server.stalls += 1
-                            deadline += server.stall_ms / 1000
-                        server.stopping.wait(max(0, deadline - time.monotonic()))
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
-                pass  # The decoder closed this range to issue a seek or stop.
+                        if server.stall_ms:
+                            server.stalls += 1
+                        if server.next_rate:
+                            rate = server.next_rate
+                            server.rate_changes += 1
+                    deadline += server.stall_ms / 1000
+                server.stopping.wait(max(0, deadline - time.monotonic()))
+
+
+def failure_class(returncode, diagnostics):
+    if returncode < 0:
+        return "signal"
+    category = re.search(r"Playback error \(category=(\d+)\)", diagnostics)
+    if category:
+        return "playback-category-" + category[1]
+    for marker, classification in [
+        ("No EOF within", "playback-deadline"),
+        ("No seek issued", "no-seek"),
+        ("No restart after seek", "no-restart"),
+        ("No unbuffered progress", "no-progress"),
+        ("Premature EOF", "early-eof"),
+    ]:
+        if marker in diagnostics:
+            return classification
+    return "benchmark-error"
 
 
 def main():
@@ -133,30 +230,57 @@ def main():
     parser.add_argument("--response-delay-ms", type=int, default=450)
     parser.add_argument("--stall-ms", type=int, default=0,
                         help="interrupt each response after 128 KiB and then resume")
+    parser.add_argument("--header-delay-ms", type=int, default=0)
+    parser.add_argument("--next-kib-per-second", type=int, help="new rate after 128 KiB per response")
+    parser.add_argument("--fault", choices=FAULTS, default="none")
+    parser.add_argument("--fault-count", type=int, default=0,
+                        help="limit injections across the whole pair, zero means persistent")
     args = parser.parse_args()
     if (args.kib_per_second < 1 or args.response_delay_ms < 0 or args.stall_ms < 0
+            or args.header_delay_ms < 0 or args.fault_count < 0
+            or (args.next_kib_per_second is not None and args.next_kib_per_second < 1)
             or not args.media.is_file() or not args.media.stat().st_size):
         parser.error("provide a nonempty MP4, positive transfer rate and nonnegative delays")
 
-    with FixtureServer(args.media, args.kib_per_second, args.response_delay_ms, args.stall_ms) as server:
-        worker = threading.Thread(target=server.serve_forever)
+    with FixtureServer(args.media, args.kib_per_second, args.response_delay_ms, args.stall_ms,
+                       fault=args.fault, fault_count=args.fault_count, header_delay_ms=args.header_delay_ms,
+                       next_rate=args.next_kib_per_second) as server:
+        worker = threading.Thread(target=server.serve_forever, args=(0.05,))
         worker.start()
+        report = {}
         try:
             # Allow two 120-second playback deadlines plus GTK startup and shutdown.
             result = subprocess.run(
                 [os.fspath(args.benchmark.resolve()), "--loopback-port", str(server.server_port)],
-                stdout=subprocess.PIPE, text=True, timeout=270, check=True,
+                capture_output=True, text=True, timeout=270,
             )
-            report = json.loads(result.stdout)
-        except (subprocess.SubprocessError, OSError, ValueError) as error:
-            status = error.returncode if isinstance(error, subprocess.CalledProcessError) else type(error).__name__
-            print(f"Benchmark failed ({status}), fixture {json.dumps(server.report())}", file=sys.stderr)
-            return 1
+            sys.stderr.write(result.stderr)
+            if result.returncode:
+                outcome = failure_class(result.returncode, result.stderr)
+                report["exit_code"] = result.returncode
+            else:
+                report = json.loads(result.stdout)
+                outcome = "completed"
+        except subprocess.TimeoutExpired as error:
+            if error.stderr:
+                sys.stderr.buffer.write(error.stderr)
+            outcome = "process-deadline"
+        except (OSError, ValueError) as error:
+            outcome = type(error).__name__
         finally:
             server.shutdown()
             worker.join()
+    if outcome == "completed":
+        if args.fault != "none" and server.injections < max(1, args.fault_count):
+            outcome = "fault-not-exercised"
+        elif args.next_kib_per_second and not server.rate_changes:
+            outcome = "rate-change-not-exercised"
+    report["outcome"] = outcome
     report["fixture"] = server.report()
     print(json.dumps(report, indent=2))
+    if outcome != "completed":
+        print(f"Benchmark failed ({outcome}), fixture {json.dumps(report['fixture'])}", file=sys.stderr)
+        return 1
     return 0
 
 

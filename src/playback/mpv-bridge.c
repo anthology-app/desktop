@@ -78,6 +78,7 @@ struct AnthologyPlayer {
     int normalization_events;
     AnthologyPlaybackFailure failure;
     AnthologyPlaybackFailure transport_error;
+    mpv_event *pending_event;
     AnthologyStreamOpen stream_open;
     void *stream_data;
     GDestroyNotify stream_destroy;
@@ -733,6 +734,33 @@ static AnthologyPlaybackFailure classify_end_error(AnthologyPlayer *player, int 
     }
 }
 
+static void observe_log(AnthologyPlayer *player, const mpv_event_log_message *log) {
+    // Keep classifications only. Provider messages can include URLs and headers.
+    if (player->normalizing && log->log_level <= MPV_LOG_LEVEL_ERROR &&
+        (strstr(log->text, "loudnorm") || strstr(log->prefix, "anthology-normalize")))
+        player->normalization_chain_error = player->normalization_generation;
+    AnthologyPlaybackFailure hint = classify_transport(log);
+    if (hint != ANTHOLOGY_PLAYBACK_FAILURE_UNKNOWN)
+        player->transport_error = hint;
+}
+
+// mpv can deliver END_FILE, IDLE, then the buffered HTTP error. Inspect
+// only adjacent diagnostics already in the queue, never wait for more or
+// attribute a subsequent file's log to this failure.
+static void collect_load_error(AnthologyPlayer *player) {
+    for (int i = 0; i < 64; i++) {
+        mpv_event *event = mpv_wait_event(player->handle, 0);
+        if (event->event_id == MPV_EVENT_NONE) break;
+        if (event->event_id == MPV_EVENT_IDLE) continue;
+        if (event->event_id != MPV_EVENT_LOG_MESSAGE) {
+            // libmpv owns this event until the next mpv_wait_event call.
+            player->pending_event = event;
+            break;
+        }
+        observe_log(player, event->data);
+    }
+}
+
 AnthologyPlaybackFailure anthology_player_failure(AnthologyPlayer *player) {
     return player->failure;
 }
@@ -779,7 +807,9 @@ int anthology_player_poll(AnthologyPlayer *player) {
     int state = player->normalization_events;
     player->normalization_events = 0;
     for (int count = 0; count < 64; count++) {
-        mpv_event *event = mpv_wait_event(player->handle, 0);
+        mpv_event *event = player->pending_event;
+        player->pending_event = NULL;
+        if (!event) event = mpv_wait_event(player->handle, 0);
         if (event->event_id == MPV_EVENT_NONE) return state;
         // A stopped file can still have queued load, EOF or failure events.
         // Only accept file events once the latest replacement has started.
@@ -902,16 +932,7 @@ int anthology_player_poll(AnthologyPlayer *player) {
             player->transport_error = ANTHOLOGY_PLAYBACK_FAILURE_UNKNOWN;
             state |= 8;
         }
-        if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
-            // Classify diagnostics without printing URLs, headers or arbitrary provider text.
-            mpv_event_log_message *log = event->data;
-            if (player->normalizing && log->log_level <= MPV_LOG_LEVEL_ERROR &&
-                (strstr(log->text, "loudnorm") || strstr(log->prefix, "anthology-normalize")))
-                player->normalization_chain_error = player->normalization_generation;
-            AnthologyPlaybackFailure hint = classify_transport(log);
-            if (hint != ANTHOLOGY_PLAYBACK_FAILURE_UNKNOWN)
-                player->transport_error = hint;
-        }
+        if (event->event_id == MPV_EVENT_LOG_MESSAGE) observe_log(player, event->data);
         if (event->event_id == MPV_EVENT_COMMAND_REPLY && (event->reply_userdata & NORMALIZATION_REQUEST_BASE)) {
             if (event->reply_userdata != (NORMALIZATION_REQUEST_BASE | player->normalization_generation)) continue;
             player->normalization_pending = FALSE;
@@ -936,29 +957,30 @@ int anthology_player_poll(AnthologyPlayer *player) {
         }
         if (event->event_id == MPV_EVENT_END_FILE) {
             player->monitor_split = FALSE;
-            mpv_event_end_file *end = event->data;
+            mpv_event_end_file end = *(mpv_event_end_file *)event->data;
             // A failed range request may end playback before PLAYBACK_RESTART.
             // Keep the requested position available to the recovery handler.
-            if (player->seek_pending && (end->reason == MPV_END_FILE_REASON_EOF ||
-                                         end->reason == MPV_END_FILE_REASON_ERROR)) {
+            if (player->seek_pending && (end.reason == MPV_END_FILE_REASON_EOF ||
+                                         end.reason == MPV_END_FILE_REASON_ERROR)) {
                 store_number(player, "time-pos", player->seek_target);
             }
             player->seek_pending = FALSE;
-            if (end->reason == MPV_END_FILE_REASON_ERROR) {
-                player->failure = classify_end_error(player, end->error);
+            if (end.reason == MPV_END_FILE_REASON_ERROR) {
+                if (end.error == MPV_ERROR_LOADING_FAILED) collect_load_error(player);
+                player->failure = classify_end_error(player, end.error);
                 // Some libavfilter failures surface only when audio starts,
                 // after the add command succeeded. Disable once before the
                 // coordinator's ordinary recovery retries the current item.
-                if (player->normalizing && (end->error == MPV_ERROR_AO_INIT_FAILED ||
+                if (player->normalizing && (end.error == MPV_ERROR_AO_INIT_FAILED ||
                     player->normalization_chain_error == player->normalization_generation)) {
                     state |= normalization_unavailable(player);
                     player->failure = ANTHOLOGY_PLAYBACK_FAILURE_NORMALIZATION;
                 }
-                g_printerr("libmpv media: %s (category=%d)\n", mpv_error_string(end->error), player->failure);
+                g_printerr("libmpv media: %s (category=%d)\n", mpv_error_string(end.error), player->failure);
                 state |= 2;
             }
             player->transport_error = ANTHOLOGY_PLAYBACK_FAILURE_UNKNOWN;
-            if (end->reason == MPV_END_FILE_REASON_EOF) state |= 4;
+            if (end.reason == MPV_END_FILE_REASON_EOF) state |= 4;
         }
         // Preserve file-boundary ordering for a prepared playlist handoff.
         if (state & (1 | 2 | 4 | 8 | 16 | 32)) { wake(player); return state; }
