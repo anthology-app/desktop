@@ -22,7 +22,8 @@ private class VideoFixture : Object {
     public int audio_requests;
     public bool unbounded;
     public bool inject_failure;
-    public int range_attempts;
+    public int video_attempts;
+    public int audio_attempts;
     public int64 largest_range;
     private Bytes video;
     private Bytes audio;
@@ -70,10 +71,13 @@ private class VideoFixture : Object {
                 } else unbounded = true;
             } else unbounded = true;
             if (start >= size || end < start) { message.set_status (416, null); return; }
-            // Interrupt the second video request while separate audio remains healthy.
-            if (inject_failure && !audio_file && start == 4 * 1024 * 1024 && ++range_attempts == 1) {
-                message.set_status (503, null);
-                return;
+            // The second range fails once on each independent connection.
+            if (inject_failure && start == 4 * 1024 * 1024) {
+                int attempts = audio_file ? ++audio_attempts : ++video_attempts;
+                if (attempts == 1) {
+                    message.set_status (503, null);
+                    return;
+                }
             }
             message.set_status (partial ? 206 : 200, null);
             message.get_response_headers ().set_content_type (audio_file ? "audio/wav" : "application/octet-stream", null);
@@ -107,6 +111,7 @@ private async void exercise (bool long_video, string driver, bool recovery) thro
         // File loading and read-ahead can finish before the audio decoder is
         // initialized, particularly when other fixtures are running in CI.
         if (loaded && fixture.audio_requests > 0 && player_number ("audio-params/channel-count") == 1 &&
+            (!recovery || (fixture.video_attempts >= 2 && fixture.audio_attempts >= 2)) &&
             (long_video ? player_number ("demuxer-cache-duration") >= 295 :
             player_flag ("demuxer-cache-state/eof-cached") != 0)) break;
         yield wait_ms ();
@@ -138,7 +143,10 @@ private async void exercise (bool long_video, string driver, bool recovery) thro
         assert (!fixture.unbounded && fixture.largest_range <= 4 * 1024 * 1024);
         if (test_ranges) assert (fixture.requests > 2);
     }
-    if (recovery) assert (fixture.range_attempts >= 2);
+    if (recovery) {
+        Test.message ("Second range attempts: video %d, audio %d", fixture.video_attempts, fixture.audio_attempts);
+        assert (fixture.video_attempts >= 2 && fixture.audio_attempts >= 2);
+    }
     assert (player.command ({"stop"}) >= 0);
     for (int i = 0; i < 100 && player_number ("demuxer-cache-state/file-cache-bytes") > 0; i++) yield wait_ms ();
     assert (player_number ("demuxer-cache-state/file-cache-bytes") == 0);
@@ -147,6 +155,30 @@ private async void exercise (bool long_video, string driver, bool recovery) thro
     for (int i = 0; i < 100 && (player_flag ("cache-on-disk") != 0 || player_number ("cache-secs") != 20); i++) yield wait_ms ();
     assert (player_flag ("cache-on-disk") == 0 && player_number ("cache-secs") == 20);
     player.shutdown (); fixture.server.disconnect ();
+}
+
+private void cache_accounting () throws Error {
+    string root = DirUtils.make_tmp ("anthology-cache-XXXXXX");
+    string directory = Path.build_filename (root, "video");
+    string sibling = directory + "-other";
+    assert (DirUtils.create (directory, 0700) == 0 && DirUtils.create (sibling, 0700) == 0);
+    string first = Path.build_filename (directory, "video");
+    string second = Path.build_filename (directory, "audio");
+    string unrelated = Path.build_filename (sibling, "video");
+    FileUtils.set_contents (first, "12345");
+    FileUtils.set_contents (second, "123");
+    FileUtils.set_contents (unrelated, "123456789");
+    var video = FileStream.open (first, "r");
+    var audio = FileStream.open (second, "r");
+    var other = FileStream.open (unrelated, "r");
+    assert (video != null && audio != null && other != null);
+    foreach (string path in new string[] {first, second, unrelated}) FileUtils.unlink (path);
+    assert (NativePlayer.video_cache_bytes (directory) == 8);
+    audio = null;
+    assert (NativePlayer.video_cache_bytes (directory) == 5);
+    video = null;
+    assert (NativePlayer.video_cache_bytes (directory) == 0);
+    DirUtils.remove (sibling); DirUtils.remove (directory); DirUtils.remove (root);
 }
 
 private async void exercise_budget () throws Error {
@@ -321,6 +353,9 @@ int main (string[] args) {
             try { switch_video_audio.end (result); } catch (Error e) { error ("Video audio fixture: %s", e.message); }
             loop.quit ();
         }); loop.run ();
+    });
+    Test.add_func ("/video-buffer/cache-accounting", () => {
+        try { cache_accounting (); } catch (Error e) { error ("Video cache accounting: %s", e.message); }
     });
     Test.add_func ("/video-buffer/disk-budget", () => {
         var loop = new MainLoop ();
