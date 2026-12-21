@@ -2691,7 +2691,7 @@ namespace Anthology {
             } finally { saving = false; }
         }
 
-        public async bool edit_watch_state (MediaItem item, string section, string action) {
+        public async bool edit_watch_state (MediaItem item, string section, string action, Cancellable? token = null) {
             if (closing || busy || item.kind != "video" || item.live || item.unavailable ||
                 !(section in new string[] {"video", "music"}) || !(action in new string[] {"watched", "unwatched", "reset"})) return false;
             busy = true; changed ();
@@ -2700,7 +2700,7 @@ namespace Anthology {
                 yield library.run ((r) => {
                     var media = r.catalog.find_media (item.id) ?? LibraryService.save_item (r, item, section);
                     r.activity.edit_watch_state (media.id, section, action);
-                });
+                }, token);
                 var q = queue (section);
                 int index = q.index ();
                 if (index >= 0 && q.tracks[index].item.id == item.id) q.seconds = 0;
@@ -2716,7 +2716,8 @@ namespace Anthology {
                 library.history_changed ();
                 if (recommendations != null) recommendations.changed ();
                 return true;
-            } catch (Error e) { diagnostic (e); message (_("Could not update watch status")); return false; }
+            } catch (IOError.CANCELLED e) { return false; }
+            catch (Error e) { diagnostic (e); message (_("Could not update watch status")); return false; }
             finally { busy = false; changed (); }
         }
 

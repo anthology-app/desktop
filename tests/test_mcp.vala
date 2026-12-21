@@ -1,5 +1,7 @@
 using Anthology;
 
+private const string PENDING = """{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"search","arguments":{"query":"pending fixture"}}}""";
+
 private class Client : Object {
     public Subprocess process;
     private DataInputStream input;
@@ -279,7 +281,6 @@ private async void exercise (string executable, string directory) throws Error {
     var observer = new Client (executable);
     yield observer.initialize ();
     yield observer.request ("resources/subscribe", """{"uri":"anthology://downloads"}""");
-    const string PENDING = """{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"search","arguments":{"query":"pending fixture"}}}""";
     yield observer.send (PENDING);
     yield observer.request ("ping");
     var revoked = provider.pending_request;
@@ -300,6 +301,19 @@ private async void exercise (string executable, string directory) throws Error {
     }
     yield client.tool ("now_playing");
     assert (!revoked.is_cancelled ());
+    // Block the writer until the commands have been dispatched and access
+    // revoked. Ping runs synchronously on the same session after dispatch.
+    var gate = new AsyncQueue<int> ();
+    library.run.begin ((r) => { gate.pop (); }, null, (source, result) => {
+        try { library.run.end (result); }
+        catch (Error e) { assert_not_reached (); }
+    });
+    yield client.send ("""{"jsonrpc":"2.0","id":-1,"method":"tools/call","params":{"name":"edit_downloads","arguments":{"action":"remove","job_id":"%s"}}}""".printf (restricted_job));
+    yield client.send ("""{"jsonrpc":"2.0","id":-2,"method":"tools/call","params":{"name":"set_like","arguments":{"mode":"music","id":"aaaaaaaaaaa","enabled":false}}}""");
+    yield client.send ("""{"jsonrpc":"2.0","id":-3,"method":"tools/call","params":{"name":"set_follow","arguments":{"mode":"video","id":"UCfixture","enabled":true}}}""");
+    yield client.send ("""{"jsonrpc":"2.0","id":-4,"method":"tools/call","params":{"name":"edit_watch_state","arguments":{"mode":"video","id":"aaaaaaaaaaa","action":"watched"}}}""");
+    yield client.request ("ping");
+    Idle.add (() => { assert (revoked.is_cancelled ()); gate.push (1); return Source.REMOVE; });
     yield server.set_permissions (McpServer.PLAYBACK);
     yield client.expect_disconnect ();
     yield observer.expect_disconnect ();
@@ -316,7 +330,13 @@ private async void exercise (string executable, string directory) throws Error {
     var nested = yield controller.request ("resources/read", LIBRARY);
     assert (!nested.get_object_member ("result").get_array_member ("contents").get_object_element (0)
         .get_string_member ("text").contains ("Restricted fixture"));
-    yield library.run ((r) => { r.downloads.release_individual (restricted_job); });
+    yield library.run ((r) => {
+        assert (r.downloads.individually_requested (restricted_job));
+        assert (r.catalog.is_liked (r.catalog.find_media ("aaaaaaaaaaa").id, "music"));
+        assert (!r.catalog.is_followed ("UCfixture", "channel"));
+        assert (!r.activity.watch_state ("aaaaaaaaaaa", "video").completed);
+        r.downloads.release_individual (restricted_job);
+    });
     yield controller.denied ("search_library", """{"category":"history","query":"fixture"}""");
     var limited = yield controller.tool ("search_library", """{"mode":"music","query":"anthology sessions"}""");
     assert (limited.get_array_member ("items").get_length () > 0);
@@ -340,6 +360,8 @@ private async void exercise (string executable, string directory) throws Error {
     });
     yield server.set_permissions (McpServer.FULL);
     yield editor.expect_disconnect ();
+    if (Environment.get_variable ("ANTHOLOGY_MCP_STRESS") == "1")
+        yield stress_sessions (executable, server, provider);
     yield server.close ();
     if (Environment.get_variable ("ANTHOLOGY_MCP_BENCHMARK") == "1")
         yield benchmark (executable, player, saved, downloads, directory);
@@ -384,6 +406,32 @@ private async void exercise (string executable, string directory) throws Error {
     yield library.close ();
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
     DirUtils.remove (directory);
+}
+
+private async void stress_sessions (string executable, McpServer server, MusicPagingProvider provider) throws Error {
+    for (int i = 1; i <= 200; i++) {
+        var client = new Client (executable);
+        yield client.initialize ();
+        bool full = server.permissions == McpServer.FULL;
+        var tools = yield client.request ("tools/list");
+        assert (McpSession.encode (tools).contains ("list_downloads") == full);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            var subscription = yield client.request ("resources/subscribe", """{"uri":"anthology://downloads"}""");
+            assert (subscription.has_member ("result") == full);
+            assert (subscription.has_member ("error") != full);
+        }
+        yield client.send (PENDING);
+        yield client.request ("ping");
+        var token = provider.pending_request;
+        assert (token != null && !token.is_cancelled ());
+        yield server.set_permissions (full ? 0 : McpServer.FULL);
+        yield client.expect_disconnect ();
+        assert (token.is_cancelled ());
+        if (i == 20 || i % 50 == 0) {
+            stdout.printf ("MCP sessions closed %d\n", i);
+            report_memory ();
+        }
+    }
 }
 
 private async void verify_playback_details (Client client, FakeProvider provider, PlaybackCoordinator player,
@@ -542,21 +590,30 @@ private async void benchmark (string executable, PlaybackCoordinator player, Lib
     stdout.printf ("10,000-entry adjacent move and undo %.2f ms\n", (get_monotonic_time () - move_start) / 1000.0);
     var restored_page = yield client.tool ("library", args);
     assert (restored_page.get_array_member ("items").get_object_element (0).get_string_member ("entry_id") == entry);
-    yield benchmark_multilingual (saved.library, client);
+    yield benchmark_multilingual (saved.library, client, playlist_id, 0, 10000);
+    if (Environment.get_variable ("ANTHOLOGY_MCP_SCALE") == "1") {
+        yield benchmark_multilingual (saved.library, client, playlist_id, 10000, 50000);
+        yield benchmark_multilingual (saved.library, client, playlist_id, 50000, 100000);
+    }
     yield server.close ();
     yield client.expect_disconnect ();
     yield remote.expect_disconnect ();
 }
 
-private async void benchmark_multilingual (Storage.Library library, Client client) throws Error {
+private async void benchmark_multilingual (Storage.Library library, Client client, string playlist_id,
+                                          int previous, int size) throws Error {
     // Reuse the same tracks and memberships after finishing the ASCII comparison.
     string[] titles = {"Café", "東京", "Μουσική", "أغنية", "Песня"};
-    for (int start = 0; start < 10000; start += 500) {
+    for (int start = previous; start < size; start += 500) {
         yield library.run ((r) => {
-            for (int i = start; i < start + 500; i++)
-                r.catalog.save_media ("%011d".printf (i), "song", "%s — Étude %05d".printf (titles[i % titles.length], i));
+            string[] ids = new string[500];
+            for (int i = start; i < start + ids.length; i++)
+                ids[i - start] = r.catalog.save_media ("%011d".printf (i), "song",
+                    "%s — Étude %05d".printf (titles[i % titles.length], i)).id;
+            if (previous > 0) r.playlists.append_many (playlist_id, ids);
         });
     }
+    stdout.printf ("Multilingual playlist size %d\n", size);
     foreach (string query in new string[] {"éTUDE", "CAFÉ", "missing"}) {
         int64[] samples = new int64[15];
         string args = """{"query":"%s","mode":"music","category":"playlists","limit":20}""".printf (query);
@@ -569,6 +626,42 @@ private async void benchmark_multilingual (Storage.Library library, Client clien
         double tail = p95 (samples);
         stdout.printf ("Multilingual %s median %.2f ms [%.2f–%.2f]\n", query,
             samples[samples.length / 2] / 1000.0, samples[0] / 1000.0, tail);
+    }
+    // Ping behind an outstanding search on the same connection. Consume both
+    // replies even if the reader finished before the ping reached the server.
+    int64[] pings = new int64[15];
+    int overtook = 0;
+    for (int i = 0; i < pings.length; i++) {
+        yield client.send ("""{"jsonrpc":"2.0","id":-1,"method":"tools/call","params":{"name":"search_library","arguments":{"query":"étude","mode":"music","category":"playlists","offset":1000}}}""");
+        int64 start = get_monotonic_time ();
+        yield client.send ("""{"jsonrpc":"2.0","id":-2,"method":"ping"}""");
+        bool received_ping = false;
+        for (int j = 0; j < 2; j++) {
+            var reply = yield client.receive ();
+            assert (reply.has_member ("result"));
+            if (reply.get_int_member ("id") == -2) {
+                assert (!received_ping);
+                received_ping = true;
+                pings[i] = get_monotonic_time () - start;
+                if (j == 0) overtook++;
+            } else {
+                assert (reply.get_int_member ("id") == -1);
+                var page = reply.get_object_member ("result").get_object_member ("structuredContent");
+                assert (page.get_array_member ("items").get_length () == 20);
+            }
+        }
+        assert (received_ping);
+    }
+    stdout.printf ("Search ping p95 %.3f ms, returned first %d/%d\n", p95 (pings), overtook, pings.length);
+    report_memory ();
+}
+
+private void report_memory () throws Error {
+    string status;
+    if (FileUtils.test ("/proc/self/status", FileTest.EXISTS)) {
+        FileUtils.get_contents ("/proc/self/status", out status);
+        foreach (string line in status.split ("\n"))
+            if (line.has_prefix ("VmRSS:") || line.has_prefix ("VmHWM:")) stdout.printf ("%s\n", line);
     }
 }
 

@@ -26,7 +26,7 @@ namespace Anthology {
 
         private void edit_watch_state (string action) {
             if (card == null || cancel.is_cancelled ()) return;
-            coordinator.edit_watch_state.begin (card.item, mode, action, (source, result) => {
+            coordinator.edit_watch_state.begin (card.item, mode, action, null, (source, result) => {
                 if (coordinator.edit_watch_state.end (result) && !cancel.is_cancelled ()) refresh_watch_state ();
             });
         }

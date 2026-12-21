@@ -7,7 +7,7 @@ ANTHOLOGY_LIBRARY_TIMINGS=1 ANTHOLOGY_MCP_BENCHMARK=1 \
   build/tests/test-mcp build/src/anthology
 ```
 
-The optional timing flag writes worker, fixed operation name, queue wait, and transaction execution time to stderr. The output contains no queries, titles, media IDs, paths, or account data. Execution includes transaction setup and commit or rollback. Queue wait is measured from submission to the owning worker until that worker begins execution.
+The optional timing flag writes the worker, fixed operation name, queue wait, transaction elapsed time and worker thread CPU time to stderr. Durations are in microseconds. A negative `cpu_us` means the thread CPU clock was unavailable. See the [MCP scaling measurements](mcp.md#scaling-and-cancellation) for a comparison. The output contains no queries, titles, media IDs, paths, or account data. Execution includes transaction setup and commit or rollback. Queue wait is measured from submission to the owning worker until that worker begins execution.
 
 The fixture creates a temporary 10,000-track playlist and 10,000 download requests. In each of seven rounds, it queues an empty incoming sync exchange, a 100-entry mirror refresh, a reconciliation of the existing downloads, and a playback checkpoint. It reads an MCP playlist page, searches the local library, and reads the first downloads page while those operations run. A separate fixture pass measures the playlist and search while a local test double simulates a slow provider request.
 

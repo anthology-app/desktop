@@ -840,7 +840,7 @@ namespace Anthology {
                 if (!manage_downloads)
                     yield saved.library.run_read ((r) => { require_playlist_access (r, id, false); }, cancel);
                 cancel.set_error_if_cancelled ();
-                yield saved.refresh_playlist (id, true);
+                yield saved.refresh_playlist (id, true, cancel);
                 return success ();
             }
             string? title = action == "create" || action == "rename" ? required (args, "title").strip () : null;
@@ -907,7 +907,7 @@ namespace Anthology {
             bool enabled = boolean (args, "enabled");
             var item = yield media (required (args, "id"), mode, cancel);
             cancel.set_error_if_cancelled ();
-            yield saved.set_media_liked (item, mode, enabled);
+            yield saved.set_media_liked (item, mode, enabled, cancel);
             return success ();
         }
 
@@ -957,7 +957,7 @@ namespace Anthology {
                 creator = new MediaItem (id, kind, title);
             }
             cancel.set_error_if_cancelled ();
-            yield saved.set_creator_followed (creator, enabled);
+            yield saved.set_creator_followed (creator, enabled, cancel);
             return success ();
         }
 
@@ -968,7 +968,7 @@ namespace Anthology {
             cancel.set_error_if_cancelled ();
             if (player.busy) throw new McpError.FAILED ("The player is busy.");
             if (item.kind != "video" || item.live) throw new McpError.INVALID ("Watch state is available for finished videos.");
-            if (!(yield player.edit_watch_state (item, mode, action)))
+            if (!(yield player.edit_watch_state (item, mode, action, cancel)))
                 throw new McpError.FAILED ("Anthology could not update watch status.");
             return success ();
         }
@@ -1000,18 +1000,18 @@ namespace Anthology {
                 int quality = variant == "audio" ? 0 : integer (args, "quality", downloads.height, 144, 4320);
                 if (variant == "video" && !(quality in PlaybackCoordinator.VIDEO_HEIGHTS))
                     throw new McpError.INVALID ("Choose a supported video quality in pixels.");
-                if (action == "add_playlist") yield downloads.playlist (uuid (args, "playlist_id"), variant, quality, downloads.directory);
+                if (action == "add_playlist") yield downloads.playlist (uuid (args, "playlist_id"), variant, quality, downloads.directory, cancel);
                 else {
                     var item = yield media (required (args, "id"), mode, cancel);
                     cancel.set_error_if_cancelled ();
-                    yield downloads.add (item, mode, variant, quality, downloads.directory);
+                    yield downloads.add (item, mode, variant, quality, downloads.directory, cancel);
                 }
-            } else if (action == "remove_playlist") yield downloads.remove_playlist_downloads (uuid (args, "playlist_id"));
+            } else if (action == "remove_playlist") yield downloads.remove_playlist_downloads (uuid (args, "playlist_id"), cancel);
             else {
                 string id = uuid (args, "job_id");
-                if (action == "cancel") yield downloads.cancel_job (id);
-                else if (action == "retry") yield downloads.retry (id);
-                else yield downloads.release (id);
+                if (action == "cancel") yield downloads.cancel_job (id, cancel);
+                else if (action == "retry") yield downloads.retry (id, cancel);
+                else yield downloads.release (id, cancel);
             }
             return success ();
         }

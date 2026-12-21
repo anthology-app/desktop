@@ -98,3 +98,34 @@ The provider ran once per benchmark. Cache hits still include stdio transport, J
 After the concurrent phase the fixture rewrites the same 10,000 titles in Latin, Japanese, Greek, Arabic and Cyrillic scripts. Playlist-only searches cover a decomposed query matching every title, an uppercase accented query matching a decomposed prefix in one fifth of titles, and a miss. The high one-in-five result in one run remains unexplained. The multilingual and ASCII phases use different membership filters and loads.
 
 Local substring search folds candidate titles and folds matching titles again for ranking. A trial that grouped and folded all candidates before filtering reduced the all-match median to 18.82 ms but raised the miss median to 18.28 ms. The original query was retained. The scan still scales with collection size.
+
+### Scaling and cancellation
+
+Run these optional checks with local Unix sockets available. The scale run grows a synthetic playlist in 500-track batches. Allow several minutes and temporary space for SQLite and its journal. The stress run starts 200 additional headless stdio clients, one at a time.
+
+```sh
+ANTHOLOGY_MCP_STRESS=1 build/tests/test-mcp build/src/anthology
+ANTHOLOGY_MCP_BENCHMARK=1 ANTHOLOGY_MCP_SCALE=1 ANTHOLOGY_LIBRARY_TIMINGS=1 \
+  build/tests/test-mcp build/src/anthology 2>worker-timings.log
+build/tests/test-library -p /storage/interrupt-read
+```
+
+**Revocation.** An outstanding request could lose its cancellation token when calling a library or download service. In a controlled failure, a download removal queued behind a blocked writer still removed ownership after revocation. The ordinary MCP fixture now queues a removal, unlike, follow and watch edit, confirms dispatch with a ping, revokes access and only then releases the writer. All four records retain their prior state. The request token reaches the transaction and manual playlist refresh scheduling. Already committed changes, accepted playback actions and background work already launched by the application can persist.
+
+**Reader cancellation.** Previously a cancelled snapshot scan ran to completion before the worker checked the token. The registered storage regression cancels after the first row of a 5,000-row query. A SQLite progress callback now interrupts the scan, returns cancellation and detaches before rollback. The same connection then reads all 5,000 rows without a token. This applies only to cancellable reads on the dedicated reader. The writer keeps its existing commit checks and sync deadline.
+
+**Query plan.** On SQLite 3.55.0, `EXPLAIN QUERY PLAN` for the Music playlist-only search showed a media index scan, indexed creator lookups, an automatic membership index and a temporary B-tree for ordering. Page limits bound result hydration, but substring matching still scales with the catalog. A temporary counting function on 14,500 synthetic multilingual titles counted 29,000 title folds for all matches, 17,400 for one in five and 14,500 for a miss. A standalone SQLite probe using the same GLib folding and a streamed membership-first query reduced the all-match median from 35.60 to 24.11 ms but increased the miss from 14.62 to 21.42 ms over five warm samples. The production query, normalization, ranking, permissions and schema remain unchanged.
+
+**Repeated comparison.** Four additional 10,000-track runs in updated, baseline, baseline, updated order produced one-in-five medians of 20.80, 26.78, 18.70 and 19.10 ms. The earlier 41.66 ms median remains unexplained. In one updated run the all-match median reached 43.77 ms, including 43.18 ms of median reader CPU and 0.006 ms median queue wait. In the other updated run the corresponding times were 28.22, 27.67 and 0.005 ms. This variation occurred largely within reader execution. The measurements do not isolate the cause of the historical outlier. Concurrent host activity varied across these development runs.
+
+**Final synthetic run.** The x86_64 development build ran both optional checks in one process with worker timing enabled. At 10,000 entries the ASCII search p95 was 10.60 ms over 35 samples and 24.52 ms during seven rounds of concurrent writes. The provider ran once. Warm provider p95 was 0.12 ms. Each multilingual cell gives the median [range] of 15 requests in milliseconds. A separate series sent a ping immediately after requesting 20 items at offset 1,000 on the same connection. All 45 pings returned before their search. RSS covers the test process including the server, temporary library and playback doubles, excluding client processes.
+
+| Tracks | All matches | One in five | Miss | Ping p95, ms | RSS, KiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 25.53 [24.99–27.36] | 16.50 [16.23–17.12] | 10.07 [9.90–11.46] | 0.120 | 84,272 |
+| 50,000 | 147.22 [144.61–151.86] | 105.31 [102.77–113.77] | 69.20 [68.56–70.62] | 0.144 | 82,188 |
+| 100,000 | 304.18 [298.13–311.87] | 217.76 [214.87–234.88] | 164.41 [147.63–836.24] | 0.873 | 86,080 |
+
+At 100,000 tracks the slowest miss spent 835.27 ms in reader execution with 297.95 ms of thread CPU and 0.077 ms in the queue. The slowest offset read took 2,886.99 ms of reader time with 637.48 ms CPU. The timing gap does not distinguish scheduling from I/O. Pings establish main-loop responsiveness for these calls. Other library reads can still queue behind a large active search.
+
+The stress test alternated Full Access and Read Only, checked discovery and duplicate download subscriptions, and revoked each session with a pending simulated provider lookup. All 200 clients disconnected and their tokens were cancelled. RSS was 74,376 KiB at 20, 50, 100, 150 and 200 cycles. A second run with the server test built using `-Db_sanitize=address,undefined` and a normal stdio bridge exited cleanly with leak detection enabled. Sanitized RSS grew from 320,724 to 598,160 KiB across those samples. The ordinary run showed no comparable growth. Neither observation establishes an indefinite memory bound.
