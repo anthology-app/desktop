@@ -88,7 +88,7 @@ namespace Anthology {
             foreach (var request in pending.get_values ()) request.token.cancel ();
             pending.remove_all ();
             cache.remove_all ();
-            order.clear ();
+            order.clear_full (GLib.free);
         }
     }
 
