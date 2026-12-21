@@ -5085,7 +5085,20 @@ private void guard_fixture_input () {
     });
 }
 
+private static int invalid_snapshot;
+
 int main (string[] args) {
+    if (Environment.get_variable ("ANTHOLOGY_UI_CHECK") == "motion") {
+        // Keep GTK diagnostics visible and fail on the allocation regression.
+        Log.set_writer_func ((level, fields) => {
+            if ((level & LogLevelFlags.LEVEL_WARNING) != 0) {
+                string message = Log.writer_format_fields (level, fields, false);
+                if (message.contains ("Trying to snapshot GtkBox") && message.contains ("without a current allocation"))
+                    AtomicInt.set (ref invalid_snapshot, 1);
+            }
+            return Log.writer_default (level, fields);
+        });
+    }
     try { fixture_cache_directory = DirUtils.make_tmp ("anthology-ui-cache-XXXXXX"); }
     catch (Error e) { stderr.printf ("Could not create fixture cache.\n"); return 1; }
     Environment.set_variable ("XDG_CACHE_HOME", fixture_cache_directory, true);
@@ -5125,5 +5138,5 @@ int main (string[] args) {
         });
     });
     app.run (args);
-    return result;
+    return AtomicInt.get (ref invalid_snapshot) != 0 ? 1 : result;
 }

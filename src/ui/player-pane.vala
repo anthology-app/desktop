@@ -642,6 +642,7 @@ namespace Anthology {
         private Gtk.Button cancel_opening;
         private Gtk.Widget video_surface;
         private uint video_focus_tick;
+        private uint layout_tick;
         private double? relative_target;
         private double relative_origin;
         private int64 relative_at;
@@ -1017,8 +1018,8 @@ namespace Anthology {
             var stacked_video = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 1250sp"));
             video_adaptive.add_breakpoint ((owned) stacked_video);
             video_adaptive.notify["current-breakpoint"].connect (update_video_layout);
-            video_scroll.vadjustment.changed.connect (update_theater_height);
-            video_scroll.hadjustment.changed.connect (update_video_layout);
+            video_scroll.vadjustment.changed.connect (schedule_video_layout);
+            video_scroll.hadjustment.changed.connect (schedule_video_layout);
             modes.add_named (video_adaptive, "video");
             update_video_layout ();
             captions_handler = coordinator.captions_changed.connect ((labels) => {
@@ -1304,6 +1305,7 @@ namespace Anthology {
 
         public void stop () {
             closing = true;
+            if (layout_tick != 0) { video_scroll.remove_tick_callback (layout_tick); layout_tick = 0; }
             if (seek_handler != 0) { coordinator.disconnect (seek_handler); seek_handler = 0; }
             floating_options.popdown ();
             if (floating_item_menu != null) floating_item_menu.stop ();
@@ -1405,6 +1407,17 @@ namespace Anthology {
                 PlaybackCoordinator.diagnostic (e);
                 if (!closing) coordinator.message (_("Could not save theater mode preference"));
             } finally { saving_theater = false; }
+        }
+
+        // GtkViewport updates its adjustments during allocation. Changing
+        // child size requests there invalidates the layout before snapshot.
+        private void schedule_video_layout () {
+            if (closing || layout_tick != 0) return;
+            layout_tick = video_scroll.add_tick_callback (() => {
+                layout_tick = 0;
+                update_video_layout ();
+                return Source.REMOVE;
+            });
         }
 
         private void update_theater_height () {
