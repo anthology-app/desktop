@@ -61,12 +61,31 @@ private class Client : Object {
     }
 }
 
+private class TestCommunity : CommunityService {
+    public int requests;
+    public TestCommunity (Storage.Library library) { base (library); }
+    public override async Json.Node get_json (string url, Cancellable cancel) throws Error {
+        requests++;
+        if (url.contains ("skipSegments"))
+            return Json.from_string ("""[{"videoID":"ccccccccccc","segments":[{"category":"poi_highlight","actionType":"poi","segment":[42,42]}]}]""");
+        if (url.contains ("branding"))
+            return Json.from_string ("""{"ccccccccccc":{"titles":[{"title":"Community","original":false,"votes":3}]}}""");
+        return Json.from_string ("""{"id":"ccccccccccc","likes":20,"dislikes":3}""");
+    }
+}
+
 private class MusicPagingProvider : FakeProvider {
     private string continuation = string.nfill (30000, 'a');
 
     public override async Json.Object request_page (string mode, string operation, string value,
         Json.Object? options = null, Cancellable? cancel = null) throws Error {
         var result = yield base.request_page (mode, operation, value, options, cancel);
+        if (operation == "resolve_video") {
+            result.set_array_member ("chapters", Json.from_string ("""[{"title":"Intro","start_seconds":0,"end_seconds":25},
+                {"title":"Main","start_seconds":25,"end_seconds":120}]""").dup_array ());
+            result.set_array_member ("subtitles", Json.from_string ("""[{"language":"fr","automatic":false,"format":"vtt",
+                "url":"https://example.invalid/fixture.vtt"}]""").dup_array ());
+        }
         if (operation == "music_playlist" && value == "PLlargefixture") {
             if (options != null && options.has_member ("continuation")) {
                 assert (options.get_string_member ("continuation") == continuation);
@@ -82,7 +101,8 @@ private async void exercise (string executable, string directory) throws Error {
     var library = yield Storage.Library.open (path);
     var provider = new MusicPagingProvider ();
     provider.fixture_artwork = provider.fixture_video = true;
-    var player = new PlaybackCoordinator (library, provider, new FakePlayer ());
+    var community = new TestCommunity (library);
+    var player = new PlaybackCoordinator (library, provider, new FakePlayer (), null, community);
     var saved = new LibraryService (library, provider);
     var downloads = new DownloadManager (library, new FakeDownloader ());
     yield player.restore ();
@@ -97,6 +117,15 @@ private async void exercise (string executable, string directory) throws Error {
     assert (server.enabled && server.permissions == 0);
     var reader = new Client (executable);
     yield reader.initialize ();
+    var large = new QueueTrack[10000];
+    for (int i = 0; i < large.length; i++) {
+        var record = new Storage.Entry (null);
+        large[i] = new QueueTrack (record, new MediaItem ("%011d".printf (i), "song", "Track"));
+    }
+    player.music.tracks = large;
+    var tail = yield reader.tool ("list_queue", """{"mode":"music","offset":9998}""");
+    assert (tail.get_array_member ("items").get_length () == 2 && !tail.has_member ("next_offset"));
+    player.music.tracks = {};
     yield reader.denied ("control_playback", """{"action":"stop"}""");
     yield reader.denied ("edit_playlist", """{"action":"play"}""");
     yield reader.denied ("edit_playlist_bulk");
@@ -120,7 +149,7 @@ private async void exercise (string executable, string directory) throws Error {
     assert (malformed.get_object_member ("error").get_int_member ("code") == -32700);
     yield client.initialize ();
     var tools = yield client.request ("tools/list");
-    assert (tools.get_object_member ("result").get_array_member ("tools").get_length () == 20);
+    assert (tools.get_object_member ("result").get_array_member ("tools").get_length () == 22);
 
     var video = yield client.tool ("search", """{"query":"fixture","mode":"video","limit":1}""");
     assert (video.get_array_member ("items").get_object_element (0).get_string_member ("kind") == "video");
@@ -156,6 +185,11 @@ private async void exercise (string executable, string directory) throws Error {
         yield;
     }
     assert (player.preparing_switch);
+    var transition = yield client.tool ("now_playing");
+    assert (transition.get_string_member ("state") == "playing");
+    assert (transition.get_object_member ("item").get_string_member ("id") == "aaaaaaaaaaa");
+    assert (transition.get_object_member ("pending").get_string_member ("mode") == "video");
+    assert (transition.get_object_member ("pending").get_string_member ("id") == "bbbbbbbbbbb");
     yield client.tool ("control_playback", """{"action":"pause"}""");
     while (player.busy) {
         Timeout.add (5, () => { exercise.callback (); return Source.REMOVE; });
@@ -172,6 +206,9 @@ private async void exercise (string executable, string directory) throws Error {
     var library_notice = yield client.receive ();
     assert (library_notice.get_object_member ("params").get_string_member ("uri") == "anthology://library/music");
     yield client.request ("resources/unsubscribe", LIBRARY);
+    var library_read = yield client.request ("resources/read", LIBRARY);
+    string library_text = library_read.get_object_member ("result").get_array_member ("contents").get_object_element (0).get_string_member ("text");
+    assert (Json.from_string (library_text).get_object ().get_object_member ("playlists").get_array_member ("items").get_length () == 1);
     string resource = """{"uri":"anthology://playlist/%s"}""".printf (playlist);
     yield client.request ("resources/subscribe", resource);
     yield client.tool ("edit_playlist", """{"action":"append","playlist_id":"%s","id":"aaaaaaaaaaa"}""".printf (playlist));
@@ -189,12 +226,14 @@ private async void exercise (string executable, string directory) throws Error {
     var history = yield client.tool ("library", """{"category":"history","mode":"music"}""");
     assert (history.get_array_member ("items").get_length () == 1);
     yield verify_new_tools (client, provider, library);
+    yield verify_playback_details (client, provider, player, community);
     var invalid = yield client.request ("tools/call", """{"name":"list_queue","arguments":{"limit":{}}}""");
     assert (invalid.get_object_member ("result").get_boolean_member ("isError"));
     yield library.run ((r) => {
         assert (r.search.suggestions ("video", "").length == 0);
         assert (r.search.suggestions ("music", "").length == 0);
-        assert (!r.backup.export_data (false).contains ("mcp_enabled"));
+        string backup = r.backup.export_data (false);
+        assert (!backup.contains ("mcp_enabled") && !backup.contains ("mcp_permissions"));
     });
 
     yield server.set_permissions (McpServer.PLAYBACK);
@@ -210,8 +249,23 @@ private async void exercise (string executable, string directory) throws Error {
     foreach (var node in limited.get_array_member ("items").get_elements ())
         foreach (var source in node.get_object ().get_array_member ("sources").get_elements ())
             assert (source.get_string () != "history" && source.get_string () != "downloads");
-    yield server.set_permissions (McpServer.FULL);
+    yield server.set_permissions (McpServer.LIBRARY);
     yield controller.expect_disconnect ();
+    var editor = new Client (executable);
+    yield editor.initialize ();
+    yield editor.denied ("edit_playlist", """{"action":"enqueue","playlist_id":"%s"}""".printf (playlist));
+    yield library.run ((r) => { r.downloads.save_plan (new Storage.DownloadPlan (playlist, "audio", 0, directory)); });
+    foreach (string action in new string[] {"append", "delete", "refresh"}) {
+        yield editor.denied ("edit_playlist", """{"action":"%s","playlist_id":"%s","id":"bbbbbbbbbbb"}""".printf (action, playlist));
+    }
+    yield editor.denied ("edit_playlist_bulk",
+        """{"playlist_id":"%s","ids":["bbbbbbbbbbb"],"request_id":"%s"}""".printf (playlist, Uuid.string_random ()));
+    yield library.run ((r) => {
+        assert (r.downloads.has_playlist_downloads (playlist) && r.playlists.entries (playlist).length == 1);
+        r.downloads.release_playlist_downloads (playlist);
+    });
+    yield server.set_permissions (McpServer.FULL);
+    yield editor.expect_disconnect ();
     yield server.close ();
     if (Environment.get_variable ("ANTHOLOGY_MCP_BENCHMARK") == "1")
         yield benchmark (executable, player, saved, downloads, directory);
@@ -230,6 +284,21 @@ private async void exercise (string executable, string directory) throws Error {
     assert (provider.resolving);
     var local = yield reconnected.tool ("library", """{"category":"playlists","mode":"music","limit":1}""");
     assert (local.get_array_member ("items").get_length () == 1 && provider.resolving);
+    yield reconnected.send ("""{"jsonrpc":"2.0","id":77,"method":"ping"}""");
+    var duplicate = yield reconnected.receive ();
+    assert (duplicate.get_object_member ("error").get_int_member ("code") == -32000);
+    yield reconnected.send ("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":77}}""");
+    while (provider.resolving) {
+        Timeout.add (5, () => { exercise.callback (); return Source.REMOVE; });
+        yield;
+    }
+    assert (provider.cancelled);
+    provider.cancelled = false;
+    yield reconnected.send ("""{"jsonrpc":"2.0","id":78,"method":"tools/call","params":{"name":"search","arguments":{"query":"disconnect fixture"}}}""");
+    while (!provider.resolving) {
+        Timeout.add (5, () => { exercise.callback (); return Source.REMOVE; });
+        yield;
+    }
     yield restored.configure (false);
     yield reconnected.expect_disconnect ();
     yield restored.close ();
@@ -241,6 +310,62 @@ private async void exercise (string executable, string directory) throws Error {
     yield library.close ();
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
     DirUtils.remove (directory);
+}
+
+private async void verify_playback_details (Client client, FakeProvider provider, PlaybackCoordinator player,
+                                            TestCommunity community) throws Error {
+    yield player.add (new MediaItem ("ccccccccccc", "video", "Original"), "video", true);
+    var status = yield client.tool ("now_playing");
+    assert (status.get_int_member ("chapter_count") == 2 && status.get_int_member ("subtitle_count") == 1);
+    assert (status.has_member ("statistics") && status.has_member ("buffered_seconds"));
+    var details = yield client.tool ("playback_details", """{"kind":"chapters","limit":1}""");
+    assert (details.get_int_member ("next_offset") == 1);
+    var chapter = yield client.tool ("control_playback", """{"action":"chapter","index":1,"entry_id":"%s"}""".printf (
+        details.get_string_member ("entry_id")));
+    assert (chapter.get_object_member ("chapter").get_string_member ("title") == "Main");
+    assert (chapter.get_double_member ("position_seconds") == 25);
+    var stale = yield client.request ("tools/call",
+        """{"name":"control_playback","arguments":{"action":"chapter","index":0,"entry_id":"%s"}}""".printf (Uuid.string_random ()));
+    assert (stale.get_object_member ("result").get_boolean_member ("isError") && player.backend.position == 25);
+    var subtitles = yield client.tool ("playback_details", """{"kind":"subtitles"}""");
+    var track = subtitles.get_array_member ("items").get_object_element (0);
+    assert (track.get_string_member ("label") == "fr" && !track.has_member ("url"));
+    var on = yield client.tool ("control_playback", """{"action":"subtitle","index":1}""");
+    assert (on.get_int_member ("selected_subtitle") == 1);
+    yield client.tool ("control_playback", """{"action":"subtitle","index":0}""");
+    var quality = yield client.tool ("control_playback", """{"action":"quality","height":720}""");
+    assert (quality.get_int_member ("requested_height") == 720 && provider.last_height == 720);
+    var original = yield client.tool ("community_metadata");
+    assert (original.get_object_member ("original").get_string_member ("title") == "Original");
+    assert (community.requests == 0);
+    yield community.configure (true, true, null, true, true);
+    var metadata = yield client.tool ("community_metadata");
+    assert (metadata.get_object_member ("dearrow").get_string_member ("title") == "Community");
+    assert (metadata.get_int_member ("estimated_dislikes") == 3);
+    yield client.tool ("community_metadata");
+    var segments = yield client.tool ("playback_details", """{"kind":"segments"}""");
+    assert (segments.get_array_member ("items").get_length () == 1 && community.requests == 3);
+    var highlight = yield client.tool ("control_playback", """{"action":"highlight"}""");
+    assert (highlight.get_double_member ("position_seconds") == 42);
+    yield community.configure (false, false, null, false, false);
+    var disabled = yield client.tool ("community_metadata");
+    assert (!disabled.has_member ("estimated_dislikes") && !disabled.get_object_member ("dearrow").has_member ("title"));
+    assert (player.current_item.title == "Original" && community.requests == 3);
+
+    provider.slow = true;
+    player.add.begin (new MediaItem ("ddddddddddd", "song", "Track"), "music", true);
+    while (!provider.resolving) {
+        Timeout.add (5, () => { verify_playback_details.callback (); return Source.REMOVE; });
+        yield;
+    }
+    assert (player.preparing_switch);
+    yield client.tool ("control_playback", """{"action":"pause"}""");
+    while (player.busy) {
+        Timeout.add (5, () => { verify_playback_details.callback (); return Source.REMOVE; });
+        yield;
+    }
+    assert (player.loaded && player.mode == "video" && player.backend.paused && provider.cancelled);
+    provider.slow = provider.cancelled = false;
 }
 
 private class BenchmarkProvider : HelperProvider {
@@ -329,6 +454,14 @@ private async void benchmark (string executable, PlaybackCoordinator player, Lib
         r.downloads.reconcile (r.playlists, r.catalog);
     }, null, "downloads-setup");
     yield benchmark_contention (saved.library, client, args, mirror_id, ids);
+    var move_page = yield client.tool ("library", args);
+    string entry = move_page.get_array_member ("items").get_object_element (0).get_string_member ("entry_id");
+    int64 move_start = get_monotonic_time ();
+    foreach (string action in new string[] {"move_up", "move_down"})
+        yield client.tool ("edit_playlist", """{"action":"%s","playlist_id":"%s","entry_id":"%s"}""".printf (action, playlist_id, entry));
+    stdout.printf ("10,000-entry adjacent move and undo %.2f ms\n", (get_monotonic_time () - move_start) / 1000.0);
+    var restored_page = yield client.tool ("library", args);
+    assert (restored_page.get_array_member ("items").get_object_element (0).get_string_member ("entry_id") == entry);
     yield server.close ();
     yield client.expect_disconnect ();
     yield remote.expect_disconnect ();
@@ -445,6 +578,12 @@ private async void verify_new_tools (Client client, FakeProvider provider, Stora
     assert (!next.has_member ("next_cursor"));
     assert (next.get_array_member ("items").get_object_element (0).get_string_member ("entry_id") ==
         playlist.get_array_member ("entry_ids").get_string_element (1));
+    string second = next.get_array_member ("items").get_object_element (0).get_string_member ("entry_id");
+    yield client.tool ("edit_playlist", """{"action":"move_up","playlist_id":"%s","entry_id":"%s"}""".printf (playlist_id, second));
+    var moved = yield client.tool ("library", """{"category":"playlist","playlist_id":"%s"}""".printf (playlist_id));
+    assert (moved.get_array_member ("items").get_object_element (0).get_string_member ("entry_id") == second);
+    var edge = yield client.request ("tools/call", """{"name":"edit_playlist","arguments":{"action":"move_up","playlist_id":"%s","entry_id":"%s"}}""".printf (playlist_id, second));
+    assert (edge.get_object_member ("result").get_boolean_member ("isError"));
     var tracks = yield client.tool ("search_library", """{"query":"anthology sessions","mode":"music"}""");
     var found = tracks.get_array_member ("items").get_object_element (0);
     assert (found.get_string_member ("id") == "aaaaaaaaaaa" && found.get_array_member ("sources").get_length () == 3);

@@ -1,10 +1,13 @@
 namespace Anthology {
     internal errordomain McpError { INVALID, UNKNOWN_TOOL, FAILED }
 
+    internal delegate void McpNotifyResource (string uri);
+
     internal class McpSession : Object {
         private const int MAX_REQUEST_BYTES = 32768;
         private const int MAX_PAGE_REQUEST_BYTES = MAX_REQUEST_BYTES + McpTools.MAX_MUSIC_PAGE_CURSOR;
         private const int MAX_PENDING = 8;
+        private const int MAX_SUBSCRIPTIONS = 12;
         private SocketConnection connection;
         private BufferedInputStream input;
         private McpTools tools;
@@ -26,14 +29,18 @@ namespace Anthology {
         public void stop () {
             if (cancel.is_cancelled ()) return;
             cancel.cancel ();
-            requests.foreach ((id, request) => { request.cancel (); });
+            // Cancelling a shared lookup may complete it synchronously.
+            var pending = new GenericArray<Cancellable> ();
+            foreach (var request in requests.get_values ()) pending.add (request);
+            for (int i = 0; i < pending.length; i++) pending[i].cancel ();
+            subscriptions.remove_all ();
+            output.clear_full (GLib.free);
             try { connection.socket.close (); } catch (Error e) {}
         }
 
-        internal void mark_playlists (Func<string> mark) {
-            subscriptions.foreach ((uri, version) => {
+        internal void mark_playlists (McpNotifyResource mark) {
+            foreach (string uri in subscriptions.get_keys ())
                 if (uri.has_prefix (McpTools.PLAYLIST_PREFIX)) mark (uri);
-            });
         }
 
         internal bool subscribed (string uri) { return subscriptions.contains (uri); }
@@ -55,10 +62,13 @@ namespace Anthology {
             try {
                 while (!cancel.is_cancelled ()) {
                     string? line = yield read_line ();
-                    if (line == null) break;
+                    if (line == null || cancel.is_cancelled ()) break;
                     receive (line);
                 }
-                if (!cancel.is_cancelled ()) yield drain ();
+                // Stdio can half-close after its last request and still expect
+                // a reply. A vanished bridge cannot consume any more output.
+                if (!cancel.is_cancelled () && (connection.socket.condition_check (IOCondition.HUP) & IOCondition.HUP) == 0)
+                    yield drain ();
             } catch (Error e) { /* Closed or invalid transport. */ }
             stop ();
             yield drain ();
@@ -171,7 +181,7 @@ namespace Anthology {
                     if (token != null) read_resource.begin (id, key, uri, token);
                 } else {
                     if (method == "resources/subscribe") {
-                        if (!subscribed (uri) && subscriptions.size () >= 32) {
+                        if (!subscribed (uri) && subscriptions.size () >= MAX_SUBSCRIPTIONS) {
                             reply_error (id, -32000, "Unsubscribe from another resource first.");
                             return;
                         }
@@ -240,7 +250,7 @@ namespace Anthology {
                 (id.get_value_type () == typeof (int64) || id.get_value_type () == typeof (string));
         }
 
-        private static Json.Object initialize (string version) {
+        private Json.Object initialize (string version) {
             var result = new Json.Object ();
             result.set_string_member ("protocolVersion", version in new string[] {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"} ?
                 version : "2025-11-25");
@@ -250,7 +260,9 @@ namespace Anthology {
             resources.set_boolean_member ("subscribe", true);
             capabilities.set_object_member ("resources", resources);
             result.set_object_member ("capabilities", capabilities);
-            result.set_string_member ("instructions", "For requests to play a genre or mood, use play_personalized. If it returns needs_seed, ask for a track or artist the listener likes. Use search_library for saved media and search for public results.");
+            result.set_string_member ("instructions", "Check tools/list for allowed actions. Use search_library for saved media and search for public results. " +
+                ((tools.permissions & (McpServer.PLAYBACK | McpServer.HISTORY)) == (McpServer.PLAYBACK | McpServer.HISTORY) ?
+                "For a genre or mood, use play_personalized. If it returns needs_seed, ask for a favorite track or artist." : ""));
             var server = new Json.Object ();
             server.set_string_member ("name", "anthology");
             server.set_string_member ("version", Config.VERSION);

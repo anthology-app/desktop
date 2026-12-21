@@ -774,6 +774,19 @@ namespace Anthology {
             return eligible[Random.int_range (0, eligible.length)];
         }
 
+        // A read-only client must not generate or change the shuffle plan.
+        internal int[] peek_upcoming (int count) {
+            if (!shuffle) return upcoming (count);
+            int[] result = {};
+            if (repeat_mode == "one") return result;
+            foreach (string id in planned) {
+                if (result.length >= count) break;
+                int i = entry_index (id);
+                if (i >= 0 && id != current && (unplayed (id) || repeat_mode == "all")) result += i;
+            }
+            return result;
+        }
+
         // Planning never marks an occurrence played. Shuffle Next consumes the
         // same ordering that background preloading has prepared.
         public int[] upcoming (int count, bool include_unselected = false) {

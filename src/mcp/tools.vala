@@ -38,7 +38,7 @@ namespace Anthology {
         public void clear () {
             definitions = null;
             recent.remove_all ();
-            recent_keys.clear ();
+            recent_keys.clear_full (GLib.free);
         }
 
         private bool allowed (int mask) { return (permissions & mask) == mask; }
@@ -155,14 +155,13 @@ namespace Anthology {
                 args.set_string_member ("playlist_id", uri.substring (PLAYLIST_PREFIX.length));
                 payload = yield library_page (args, cancel);
             } else if (uri == MUSIC_LIBRARY_URI || uri == VIDEO_LIBRARY_URI) {
-                args.set_string_member ("mode", uri == MUSIC_LIBRARY_URI ? "music" : "video");
+                string mode = uri == MUSIC_LIBRARY_URI ? "music" : "video";
                 payload = new Json.Object ();
-                foreach (string category in new string[] {"playlists", "likes", "follows"}) {
-                    args.set_string_member ("category", category);
-                    payload.set_object_member (category, yield library_page (args, cancel));
-                }
-            }
-            else {
+                yield saved.library.run_read ((r) => {
+                    foreach (string category in new string[] {"playlists", "likes", "follows"})
+                        payload.set_object_member (category, library_snapshot (r, category, mode, 20, 0));
+                }, cancel, "library-page");
+            } else {
                 args.set_string_member ("mode", uri == MUSIC_QUEUE_URI ? "music" : "video");
                 payload = list_queue (args);
             }
@@ -183,9 +182,7 @@ namespace Anthology {
                 return library_revision.to_string ();
             if (uri == MUSIC_QUEUE_URI || uri == VIDEO_QUEUE_URI)
                 return player.queue (uri == MUSIC_QUEUE_URI ? "music" : "video").display_revision.to_string ();
-            var playback = now_playing ();
-            playback.remove_member ("position_seconds");
-            return McpSession.encode (playback);
+            return playback_version ();
         }
 
         public async Json.Object call (string name, Json.Object args, Cancellable cancel) throws Error {
@@ -200,6 +197,8 @@ namespace Anthology {
                 case "search": return yield search (args, cancel);
                 case "browse": return yield browse (args, cancel);
                 case "now_playing": return now_playing ();
+                case "playback_details": return playback_details (args);
+                case "community_metadata": return yield community_metadata (args, cancel);
                 case "control_playback": return yield control_playback (args, cancel);
                 case "list_queue": return list_queue (args);
                 case "edit_queue": return yield edit_queue (args, cancel);
@@ -325,30 +324,202 @@ namespace Anthology {
                 mode == "music" ? _("YouTube Music track") : _("YouTube video"));
         }
 
+        // No diagnostic queries are made to compare subscription versions.
+        // Position, bitrate and cache levels are snapshots on explicit reads.
+        private string playback_version () {
+            var q = player.queue (player.mode);
+            return string.join ("|", player.mode, q.current ?? "", q.display_revision.to_string (),
+                playback_state (), player.busy.to_string (), player.pending_mode ?? "", player.pending_item?.id ?? "",
+                player.recovering.to_string (), player.recovery_count.to_string (), player.video_height.to_string (),
+                player.selected_subtitle.to_string (), player.subtitle_labels.length.to_string (),
+                chapter_index ().to_string (), player.sponsor_segments.length.to_string (),
+                player.highlight_position.to_string (), player.video_suggestion?.id ?? "",
+                transport.volume.to_string (), transport.rate.to_string (), transport.can_seek.to_string (),
+                player.backend.video_pixel_height.to_string (), playback_events.to_string ());
+        }
+
+        internal uint64 playback_events;
+
+        private string playback_state () {
+            if (player.loaded && player.backend.paused) return "paused";
+            if (player.loaded && player.backend.buffering) return "buffering";
+            if ((!player.loaded && (player.can_cancel_opening || player.recovering)) ||
+                (player.loaded && !player.playback_ready)) return "loading";
+            return transport.playback_status.ascii_down ();
+        }
+
+        private Json.Array? chapters () {
+            return player.loaded && player.current_item != null ? player.chapters_for (player.current_item) : null;
+        }
+
+        private int chapter_index () {
+            var source = chapters ();
+            if (source == null) return -1;
+            double position = player.backend.position;
+            for (int i = 0; i < source.get_length (); i++) {
+                var chapter = source.get_object_element (i);
+                if (position >= chapter.get_double_member ("start_seconds") &&
+                    position < chapter.get_double_member ("end_seconds")) return i;
+            }
+            return -1;
+        }
+
+        private Json.Object chapter_at (int index) {
+            var stamp = new MediaTimestamp.chapter (chapters ().get_object_element (index));
+            var result = new Json.Object ();
+            result.set_int_member ("index", index);
+            result.set_string_member ("title", stamp.text);
+            result.set_double_member ("start_seconds", stamp.start);
+            result.set_double_member ("end_seconds", stamp.end);
+            return result;
+        }
+
         internal Json.Object now_playing () {
             var result = new Json.Object ();
             var queue = player.queue (player.mode);
             result.set_string_member ("mode", player.mode);
-            result.set_string_member ("state", player.can_cancel_opening ? "loading" : transport.playback_status.ascii_down ());
+            result.set_string_member ("state", playback_state ());
             result.set_boolean_member ("busy", player.busy);
+            result.set_boolean_member ("loaded", player.loaded);
+            result.set_boolean_member ("buffering", player.loaded && player.backend.buffering);
+            result.set_boolean_member ("recovering", player.recovering);
+            result.set_int_member ("retry_count", player.recovery_count);
             result.set_boolean_member ("seekable", transport.can_seek);
             result.set_double_member ("position_seconds", nonnegative (player.loaded ? player.backend.position : queue.seconds));
             result.set_double_member ("volume", nonnegative (transport.volume));
             result.set_double_member ("speed", nonnegative (transport.rate));
+            result.set_boolean_member ("shuffle", queue.shuffle);
+            result.set_string_member ("repeat", queue.repeat_mode);
+            result.set_int_member ("requested_height", player.video_height);
             if (player.current_item != null) {
                 result.set_object_member ("item", describe (player.current_item, player.mode));
                 result.set_string_member ("entry_id", queue.current);
             } else result.set_null_member ("item");
+            if (player.pending_item != null && player.pending_mode != null) {
+                var pending = describe (player.pending_item, player.pending_mode);
+                pending.set_string_member ("mode", player.pending_mode);
+                result.set_object_member ("pending", pending);
+            } else result.set_null_member ("pending");
+            if (player.loaded) {
+                var statistics = player.backend.statistics ();
+                result.set_object_member ("statistics", statistics);
+                if (statistics.has_member ("height")) result.set_int_member ("current_height", statistics.get_int_member ("height"));
+                result.set_double_member ("buffered_seconds", nonnegative (player.backend.buffered_seconds));
+                int current = chapter_index ();
+                if (current >= 0) result.set_object_member ("chapter", chapter_at (current));
+                result.set_int_member ("chapter_count", chapters ()?.get_length () ?? 0);
+                result.set_int_member ("subtitle_count", int.max (0, player.subtitle_labels.length - 1));
+                result.set_int_member ("selected_subtitle", player.selected_subtitle);
+                if (player.selected_subtitle > 0 && player.selected_subtitle < player.subtitle_labels.length)
+                    result.set_string_member ("subtitle", player.subtitle_labels[player.selected_subtitle]);
+                if (player.highlight_position >= 0) result.set_double_member ("highlight_seconds", player.highlight_position);
+            }
+            var upcoming = new Json.Array ();
+            foreach (int index in queue.peek_upcoming (5)) {
+                var track = queue.tracks[index];
+                var value = describe (track.item, player.mode);
+                value.set_string_member ("entry_id", track.entry.id);
+                upcoming.add_object_element (value);
+            }
+            result.set_array_member ("upcoming", upcoming);
+            if (player.mode == "video" && player.video_suggestion != null)
+                result.set_object_member ("suggestion", describe (player.video_suggestion, "video"));
+            return result;
+        }
+
+        private Json.Object playback_details (Json.Object args) throws Error {
+            string kind = choice (args, "kind", {"chapters", "subtitles", "segments", "statistics"});
+            if (!player.loaded) throw new McpError.FAILED ("Wait for media to load. Check now_playing.");
+            int limit = page_limit (args), offset = page_offset (args);
+            var items = new Json.Array ();
+            int count = 0;
+            if (kind == "chapters") {
+                count = (int) (chapters ()?.get_length () ?? 0);
+                for (int i = offset; i < page_end (offset, limit, count); i++)
+                    items.add_object_element (chapter_at (i));
+            } else if (kind == "subtitles") {
+                count = int.max (0, player.subtitle_labels.length - 1);
+                for (int i = offset; i < page_end (offset, limit, count); i++) {
+                    var track = new Json.Object ();
+                    track.set_int_member ("index", i + 1);
+                    track.set_string_member ("label", player.subtitle_labels[i + 1]);
+                    track.set_boolean_member ("selected", i + 1 == player.selected_subtitle);
+                    items.add_object_element (track);
+                }
+            } else if (kind == "segments" && player.community.sponsorblock) {
+                count = player.sponsor_segments.length;
+                for (int i = offset; i < page_end (offset, limit, count); i++) {
+                    var segment = player.sponsor_segments[i];
+                    var value = new Json.Object ();
+                    value.set_string_member ("category", segment.category);
+                    value.set_string_member ("action", segment.action == "poi" ? "highlight" :
+                        segment.category in player.community.manual_categories ? "manual" : "automatic");
+                    value.set_double_member ("start_seconds", segment.start);
+                    value.set_double_member ("end_seconds", segment.end);
+                    items.add_object_element (value);
+                }
+            }
+            var result = page (items, offset, limit, count);
+            result.set_string_member ("entry_id", player.queue (player.mode).current);
+            result.set_string_member ("kind", kind);
+            if (kind == "statistics") result.set_object_member ("statistics", player.backend.statistics ());
+            if (kind == "segments") result.set_boolean_member ("enabled", player.community.sponsorblock);
+            return result;
+        }
+
+        private async Json.Object community_metadata (Json.Object args, Cancellable cancel) throws Error {
+            string source = choice (args, "source", {"original", "dearrow", "dislikes", "all"}, "all");
+            var item = player.current_item;
+            if (!player.loaded || item == null) throw new McpError.FAILED ("Wait for media to load. Check now_playing.");
+            string entry = player.queue (player.mode).current;
+            var service = player.community;
+            bool eligible = player.mode == "video" && item.kind == "video" && !item.live && !item.unavailable;
+            var result = new Json.Object ();
+            result.set_string_member ("entry_id", entry);
+            var original = describe (item, player.mode);
+            if (item.canonical_thumbnail_uri != null) original.set_string_member ("thumbnail", item.canonical_thumbnail_uri);
+            result.set_object_member ("original", original);
+            VideoBranding? branding = null;
+            VoteCounts? votes = null;
+            bool titles = service.dearrow_titles, thumbnails = service.dearrow_thumbnails;
+            if (eligible && (source == "dearrow" || source == "all") && (titles || thumbnails)) {
+                try { branding = yield service.branding (item.id, cancel, true); }
+                catch (Error ignored) { cancel.set_error_if_cancelled (); }
+            }
+            if (eligible && (source == "dislikes" || source == "all") && service.dislikes && player.current_item == item) {
+                try { votes = yield service.vote_counts (item.id, cancel); }
+                catch (Error ignored) { cancel.set_error_if_cancelled (); }
+            }
+            cancel.set_error_if_cancelled ();
+            if (!player.loaded || player.current_item != item || entry != player.queue (player.mode).current)
+                throw new McpError.FAILED ("Playback changed. Read now_playing and retry.");
+            var replacement = new Json.Object ();
+            if (branding != null) {
+                if (titles && service.dearrow_titles && branding.title != null)
+                    replacement.set_string_member ("title", branding.title);
+                if (thumbnails && service.dearrow_thumbnails && branding.timestamp >= 0)
+                    replacement.set_double_member ("thumbnail_seconds", branding.timestamp);
+            }
+            result.set_object_member ("dearrow", replacement);
+            result.set_boolean_member ("dearrow_enabled", service.dearrow_titles || service.dearrow_thumbnails);
+            result.set_boolean_member ("dislikes_enabled", service.dislikes);
+            if (votes != null && service.dislikes) {
+                result.set_int_member ("estimated_dislikes", votes.dislikes);
+                if (votes.likes >= 0) result.set_int_member ("likes", votes.likes);
+            }
             return result;
         }
 
         private async Json.Object control_playback (Json.Object args, Cancellable cancel) throws Error {
-            string action = choice (args, "action", {"play", "pause", "stop", "next", "previous", "seek", "volume", "speed", "shuffle", "repeat", "start_radio", "stop_radio"});
+            string action = choice (args, "action", {"play", "pause", "stop", "next", "previous", "seek", "volume", "speed", "shuffle", "repeat", "start_radio", "stop_radio", "chapter", "subtitle", "quality", "highlight"});
             string mode = section (args, player.mode);
             MediaItem? seed = null;
             if (action == "start_radio") seed = yield media (required (args, "id"), "music", cancel);
             cancel.set_error_if_cancelled ();
-            if (player.busy && action != "stop" && !(action == "pause" && player.preparing_switch)) throw new McpError.FAILED ("The player is busy. Try again when it is ready.");
+            if (player.busy && action != "stop" && !(action == "pause" && player.preparing_switch))
+                throw new McpError.FAILED ("The player is busy. Check now_playing and wait for the transition to finish.");
+            if (args.has_member ("entry_id") && uuid (args, "entry_id") != player.queue (player.mode).current)
+                throw new McpError.FAILED ("Playback changed. Refresh now_playing before controlling this item.");
             var queue = player.queue (mode);
             switch (action) {
                 case "play":
@@ -356,10 +527,41 @@ namespace Anthology {
                     else if (mode == player.mode && transport.can_play) yield transport.play ();
                     else throw new McpError.FAILED ("This queue is empty. Add something to play first.");
                     break;
+                case "chapter":
+                    int chapter = integer (args, "index", -1, 0, 199);
+                    var available = chapters ();
+                    if (!transport.can_seek || available == null || chapter < 0 || chapter >= available.get_length ())
+                        throw new McpError.INVALID ("Choose a seekable chapter index from playback_details.");
+                    player.seek (available.get_object_element (chapter).get_double_member ("start_seconds"));
+                    break;
+                case "subtitle":
+                    int index = integer (args, "index", -1, 0, int.MAX);
+                    if (!player.loaded || index < 0 || index >= player.subtitle_labels.length)
+                        throw new McpError.INVALID ("Choose a subtitle index from playback_details or 0 for off.");
+                    player.subtitle ((uint) index);
+                    break;
+                case "quality":
+                    int quality = integer (args, "height", -1, 0, 4320);
+                    if (!(quality in PlaybackCoordinator.VIDEO_HEIGHTS))
+                        throw new McpError.INVALID ("Choose a supported height, or 0 for automatic quality.");
+                    yield player.configure_video_quality (quality);
+                    if (quality != player.video_height) throw new McpError.FAILED ("Could not save the video quality.");
+                    break;
+                case "highlight":
+                    if (!transport.can_seek || !player.playback_ready || player.highlight_position < 0)
+                        throw new McpError.FAILED ("No seekable highlight. Check SponsorBlock preferences and playback_details.");
+                    player.jump_highlight ();
+                    break;
                 case "pause": transport.pause (); break;
                 case "stop": yield transport.stop (); break;
-                case "next": yield transport.next (); break;
-                case "previous": yield transport.previous (); break;
+                case "next":
+                    if (!transport.can_go_next) throw new McpError.FAILED ("No next item. Add a track to this queue.");
+                    yield transport.next ();
+                    break;
+                case "previous":
+                    if (!transport.can_go_previous) throw new McpError.FAILED ("No previous item in this queue.");
+                    yield transport.previous ();
+                    break;
                 case "seek":
                     if (!transport.can_seek) throw new McpError.FAILED ("Seeking is unavailable for the current item.");
                     player.seek (number (args, "seconds", double.MAX));
@@ -406,6 +608,7 @@ namespace Anthology {
             if (action in new string[] {"append", "next", "play"}) {
                 var item = yield media (required (args, "id"), mode, cancel);
                 cancel.set_error_if_cancelled ();
+                queue = player.queue (mode);
                 if (player.busy || queue.tracks.length >= 10000) throw new McpError.FAILED ("The queue is busy or full.");
                 var existing = new GenericSet<string> (str_hash, str_equal);
                 foreach (var track in queue.tracks) if (track.item.id == item.id) existing.add (track.entry.id);
@@ -450,53 +653,60 @@ namespace Anthology {
                 offset = page_offset (cursor);
                 ordinal = integer (cursor, "ordinal", 0, 0, 100000);
             }
+            Json.Object? result = null;
+            yield saved.library.run_read ((r) => {
+                result = library_snapshot (r, category, mode, limit, offset, id, ordinal);
+            }, cancel, "library-page");
+            return result;
+        }
+
+        private static Json.Object library_snapshot (Storage.Repositories r, string category, string mode, int limit,
+                                                     int offset, string id = "", int? ordinal = null) throws Error {
             var items = new Json.Array ();
             Json.Object? playlist = null;
             int next_ordinal = -1;
-            yield saved.library.run_read ((r) => {
-                switch (category) {
-                    case "playlists":
-                        foreach (var value in r.playlists.page (mode, "", "recent", limit + 1, offset))
-                            items.add_object_element (describe_playlist (value));
-                        break;
-                    case "playlist":
-                        var value = r.playlists.get_playlist (id);
-                        playlist = describe_playlist (value);
-                        foreach (var entry in r.playlists.entry_page (id, limit + 1, ordinal == null ? offset : 0, ordinal)) {
-                            if (items.get_length () == limit) { next_ordinal = entry.ordinal; break; }
-                            var item = entry.media_id == null ? new Json.Object () :
-                                describe_saved (r, r.catalog.get_media (entry.media_id), value.mode);
-                            if (!item.has_member ("title")) item.set_string_member ("title", entry.title);
-                            item.set_string_member ("entry_id", entry.id);
-                            item.set_boolean_member ("unavailable", entry.unavailable);
-                            items.add_object_element (item);
-                        }
-                        break;
-                    case "likes":
-                        foreach (var liked in r.catalog.library_page (mode, "likes", "", "recent", limit + 1, offset))
-                            items.add_object_element (describe_saved (r, liked, mode));
-                        break;
-                    case "history":
-                        foreach (var history in r.activity.history (mode, limit + 1, offset)) {
-                            var item = describe_saved (r, r.catalog.get_media (history.media_id), mode);
-                            item.set_int_member ("play_count", history.plays);
-                            item.set_int_member ("last_played_unix_seconds", history.played_at / 1000000);
-                            items.add_object_element (item);
-                        }
-                        break;
-                    case "follows":
-                        foreach (var creator in r.catalog.follows (mode == "music" ? "artist" : "channel", limit + 1, offset)) {
-                            items.add_object_element (describe (new MediaItem (creator.service_id, creator.kind, creator.name), mode));
-                        }
-                        break;
-                }
-            }, cancel, "library-page");
+            switch (category) {
+                case "playlists":
+                    foreach (var value in r.playlists.page (mode, "", "recent", limit + 1, offset))
+                        items.add_object_element (describe_playlist (value));
+                    break;
+                case "playlist":
+                    var value = r.playlists.get_playlist (id);
+                    playlist = describe_playlist (value);
+                    foreach (var entry in r.playlists.entry_page (id, limit + 1, ordinal == null ? offset : 0, ordinal)) {
+                        if (items.get_length () == limit) { next_ordinal = entry.ordinal; break; }
+                        var item = entry.media_id == null ? new Json.Object () :
+                            describe_saved (r, r.catalog.get_media (entry.media_id), value.mode);
+                        if (!item.has_member ("title")) item.set_string_member ("title", entry.title);
+                        item.set_string_member ("entry_id", entry.id);
+                        item.set_boolean_member ("unavailable", entry.unavailable);
+                        items.add_object_element (item);
+                    }
+                    break;
+                case "likes":
+                    foreach (var liked in r.catalog.library_page (mode, "likes", "", "recent", limit + 1, offset))
+                        items.add_object_element (describe_saved (r, liked, mode));
+                    break;
+                case "history":
+                    foreach (var history in r.activity.history (mode, limit + 1, offset)) {
+                        var item = describe_saved (r, r.catalog.get_media (history.media_id), mode);
+                        item.set_int_member ("play_count", history.plays);
+                        item.set_int_member ("last_played_unix_seconds", history.played_at / 1000000);
+                        items.add_object_element (item);
+                    }
+                    break;
+                case "follows":
+                    foreach (var creator in r.catalog.follows (mode == "music" ? "artist" : "channel", limit + 1, offset)) {
+                        items.add_object_element (describe (new MediaItem (creator.service_id, creator.kind, creator.name), mode));
+                    }
+                    break;
+            }
             int count = (int) items.get_length ();
             if (count > limit) items.remove_element (limit);
             var result = page (items, offset, limit, offset + count + (next_ordinal >= 0 ? 1 : 0));
             if (next_ordinal >= 0) {
                 var position = new Json.Object ();
-                position.set_string_member ("scope", scope);
+                position.set_string_member ("scope", "playlist:" + id);
                 position.set_int_member ("ordinal", next_ordinal);
                 position.set_int_member ("offset", offset + limit);
                 result.set_string_member ("next_cursor", encode_cursor (position));
@@ -552,11 +762,13 @@ namespace Anthology {
             MediaItem[] music = recent_batch (ids, "music");
             Json.Object? result = null;
             bool changed = false;
+            bool manage_downloads = allowed (McpServer.DOWNLOADS);
             yield saved.library.run ((r) => {
                 string? receipt = r.mcp.receipt (request_id, fingerprint);
                 if (receipt != null) { result = Json.from_string (receipt).dup_object (); return; }
                 var playlist = action == "create" ? r.playlists.create (target, mode) : r.playlists.get_playlist (target);
                 if (playlist.is_mirror) throw new Storage.StorageError.READ_ONLY ("Service playlists are read-only");
+                if (action == "append") require_playlist_access (r, playlist.id, manage_downloads);
                 var items = playlist.mode == "music" ? music : video;
                 hydrate_batch (r, items, ids, playlist.mode);
                 string[] media_ids = new string[items.length];
@@ -614,12 +826,20 @@ namespace Anthology {
         private async Json.Object edit_playlist (Json.Object args, Cancellable cancel) throws Error {
             string action = choice (args, "action", {"create", "save", "rename", "append", "remove", "move_up", "move_down", "refresh", "play", "shuffle_play", "enqueue", "delete"});
             string id = action in new string[] {"create", "save"} ? "" : uuid (args, "playlist_id");
+            bool manage_downloads = allowed (McpServer.DOWNLOADS);
             if (action == "delete") {
-                yield downloads.delete_playlist (id, true, cancel);
+                if (manage_downloads) yield downloads.delete_playlist (id, true, cancel);
+                else yield saved.library.run ((r) => {
+                    require_playlist_access (r, id, false);
+                    r.playlists.delete_playlist (id);
+                }, cancel);
                 saved.changed ();
                 return success ();
             }
             if (action == "refresh") {
+                if (!manage_downloads)
+                    yield saved.library.run_read ((r) => { require_playlist_access (r, id, false); }, cancel);
+                cancel.set_error_if_cancelled ();
                 yield saved.refresh_playlist (id, true);
                 return success ();
             }
@@ -639,9 +859,11 @@ namespace Anthology {
             yield saved.library.run ((r) => {
                 if (action == "create" || action == "save") {
                     playlist = r.playlists.create (title ?? _("YouTube playlist"), mode, upstream);
+                    if (action == "save") require_playlist_access (r, playlist.id, manage_downloads);
                     return;
                 }
                 playlist = r.playlists.get_playlist (id);
+                if (action == "append" || action == "remove") require_playlist_access (r, id, manage_downloads);
                 if (play) {
                     foreach (var value in r.playlists.entries (id)) {
                         if (value.unavailable || value.media_id == null) continue;
@@ -654,7 +876,7 @@ namespace Anthology {
                 } else if (action == "append") {
                     r.playlists.append (id, LibraryService.save_item (r, addition, playlist.mode).id);
                 } else if (action == "remove") r.playlists.remove_entry (id, entry);
-                else move_playlist_entry (r, id, entry, action == "move_up" ? -1 : 1);
+                else r.playlists.move_adjacent (id, entry, action == "move_up" ? -1 : 1);
             }, cancel);
             cancel.set_error_if_cancelled ();
             if (play) {
@@ -675,19 +897,9 @@ namespace Anthology {
             return result;
         }
 
-        private static void move_playlist_entry (Storage.Repositories r, string id, string entry, int delta) throws Error {
-            var entries = r.playlists.entries (id);
-            string[] order = new string[entries.length];
-            int index = -1;
-            for (int i = 0; i < entries.length; i++) {
-                order[i] = entries[i].id;
-                if (order[i] == entry) index = i;
-            }
-            int target = index + delta;
-            if (index < 0 || target < 0 || target >= entries.length) throw new McpError.INVALID ("The playlist entry cannot move in that direction.");
-            order[index] = order[target];
-            order[target] = entry;
-            r.playlists.reorder (id, order);
+        private static void require_playlist_access (Storage.Repositories r, string id, bool manage_downloads) throws Error {
+            if (!manage_downloads && r.downloads.has_playlist_downloads (id))
+                throw new McpError.FAILED ("Access denied. Editing this playlist also requires Manage Downloads.");
         }
 
         private async Json.Object set_like (Json.Object args, Cancellable cancel) throws Error {
@@ -1091,8 +1303,28 @@ namespace Anthology {
     "annotations":{"readOnlyHint":true,"openWorldHint":true}
   },
   {
+    "name": "playback_details",
+    "description": "Read current chapters, subtitle tracks, SponsorBlock segments and highlights, or decoder statistics. Use the returned entry_id and index with control_playback.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind":{"type":"string","enum":["chapters","subtitles","segments","statistics"]},
+        "offset":{"type":"integer","minimum":0,"maximum":1000000},
+        "limit":{"type":"integer","minimum":1,"maximum":50,"default":20}
+      },
+      "required":["kind"]
+    },
+    "annotations":{"readOnlyHint":true,"openWorldHint":false}
+  },
+  {
+    "name":"community_metadata",
+    "description":"Read the current item's original metadata separately from optional DeArrow replacements and estimated dislikes. Only enabled services can receive requests.",
+    "inputSchema":{"type":"object","properties":{"source":{"type":"string","enum":["original","dearrow","dislikes","all"],"default":"all"}}},
+    "annotations":{"readOnlyHint":true,"openWorldHint":true}
+  },
+  {
     "name": "now_playing",
-    "description": "Get the current item, playback status, position and volume.",
+    "description": "Get the current item separately from pending playback, transport and recovery status, chapter, subtitles, quality, decoder statistics and upcoming queue entries.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -1102,11 +1334,14 @@ namespace Anthology {
   },
   {
     "name": "control_playback",
-    "description": "Play, pause, stop, skip, seek, set volume or speed, change queue shuffle/repeat, or start or stop Music radio.",
+    "description": "Play, pause, stop, skip, seek, set volume or speed, change queue shuffle/repeat, control Music radio, seek to a chapter or next highlight, select subtitles or change quality.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "action": {"type":"string","description":"Use mode to choose a queue for play, shuffle and repeat.","enum":["play","pause","stop","next","previous","seek","volume","speed","shuffle","repeat","start_radio","stop_radio"]},
+        "action": {"type":"string","description":"Use mode to choose a queue for play, shuffle and repeat.","enum":["play","pause","stop","next","previous","seek","volume","speed","shuffle","repeat","start_radio","stop_radio","chapter","subtitle","quality","highlight"]},
+        "entry_id":{"type":"string","description":"Optional current occurrence guard from now_playing or playback_details."},
+        "index":{"type":"integer","minimum":0,"description":"For chapter or subtitle, use the index from playback_details. Subtitle 0 turns captions off."},
+        "height":{"type":"integer","enum":[0,144,240,360,480,720,1080,1440,2160,4320],"description":"For quality, save this video height or 0 for automatic quality."},
         "mode": {"type":"string","description":"YouTube (video) or YouTube Music (music).","enum":["video","music"]},
         "seconds": {"type":"number","minimum":0,"description":"Target position for seek."},
         "volume": {"type":"number","minimum":0,"maximum":1,"description":"Volume for volume, from 0 (silent) to 1 (full)."},

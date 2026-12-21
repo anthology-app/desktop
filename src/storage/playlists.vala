@@ -165,6 +165,29 @@ namespace Anthology.Storage {
             replace (id, desired);
         }
 
+        // The enclosing library write transaction hides the temporary ordinal
+        // and rolls back all three writes if either occurrence cannot move.
+        public void move_adjacent (string id, string entry_id, int direction) throws Error {
+            require_local (id);
+            if (direction != -1 && direction != 1) throw new StorageError.INVALID ("Invalid playlist direction");
+            var pair = db.prepare ("""
+                SELECT a.ordinal,b.ordinal,b.id FROM playlist_entries a
+                JOIN playlist_entries b ON b.playlist_id=a.playlist_id AND b.ordinal=a.ordinal+?
+                WHERE a.playlist_id=? AND a.id=?
+                """, {direction.to_string (), id, entry_id});
+            if (!db.next (pair)) throw new StorageError.INVALID ("The playlist entry cannot move in that direction.");
+            string first = pair.column_text (0), second = pair.column_text (1), neighbor = pair.column_text (2);
+            db.write ("""
+                UPDATE playlist_entries SET ordinal=(SELECT MAX(ordinal)+1 FROM playlist_entries WHERE playlist_id=?)
+                WHERE id=?
+                """, {id, entry_id});
+            string now = Rules.now ();
+            const string UPDATE_ENTRY = "UPDATE playlist_entries SET ordinal=?,modified_at=MAX(modified_at+1,?),revision=revision+1 WHERE id=?";
+            db.write (UPDATE_ENTRY, {first, now, neighbor});
+            db.write (UPDATE_ENTRY, {second, now, entry_id});
+            db.write ("UPDATE playlists SET modified_at=MAX(modified_at+1,?),revision=revision+1 WHERE id=?", {now, id});
+        }
+
         public void reorder (string id, string[] entry_ids) throws Error {
             require_local (id);
             var current = entries (id);

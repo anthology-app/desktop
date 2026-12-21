@@ -32,3 +32,20 @@ Both builds used the same development host and workload. The `0898511` baseline 
 | Initial downloads list | 0.07 / 3447.59 | 0.01 / 0.20 |
 
 The transaction table reports the p95 independently for each duration. The initial download page contains 50 visible records and a lookahead record. The reader handles short committed snapshots while the writer continues using immediate transactions and full synchronous durability. The sync comparison uses empty inbound batches alongside other library operations.
+
+## MCP playback and permission changes
+
+The benchmark now ends with an adjacent move and undo of the same occurrence near the end of the synced 10,000-entry playlist. It checks the restored occurrence ID. This additional probe ran on both versions. The baseline used the source from `7e84d10` with just this extra measurement in the test harness. Three runs of each development build used fresh temporary libraries on the same host in order A, B, B, A, B, A. A was the baseline. The table shows median and range across runs, in milliseconds. The first five rows summarize per-run p95 values, with 35 samples each for ordinary calls and seven for concurrent calls. The final row measures one pair per run.
+
+| Operation | Baseline median (range) | Updated median (range) |
+| --- | ---: | ---: |
+| Playlist page | 0.59 (0.54–0.71) | 0.55 (0.53–0.71) |
+| Local search | 21.02 (20.72–25.65) | 10.39 (10.21–10.79) |
+| Cached provider | 0.09 (0.08–0.27) | 0.11 (0.08–0.13) |
+| Concurrent playlist page | 0.94 (0.90–1.13) | 0.92 (0.90–0.93) |
+| Concurrent local search | 33.97 (33.55–37.79) | 24.04 (23.43–24.28) |
+| Adjacent move and undo | 4244.39 (4211.65–5967.24) | 1.32 (1.25–1.56) |
+
+The local search scans title and credit strings. ASCII labels now skip two Unicode normalization passes before and after case folding. The fixture uses ASCII track names, so the improvement will vary for multilingual collections. The existing Unicode path still handles non-ASCII strings. History and download permissions filter membership before ranking and pagination.
+
+An adjacent playlist move previously loaded every occurrence twice and rewrote the entire list. It now exchanges two indexed ordinals in a single library transaction and updates only the corresponding entries and parent revision. The run-to-run ranges for page reads and warm provider cache hits overlap. The simulated cold provider delay stayed near 2.5 seconds and the fixture verified one provider call per run.
