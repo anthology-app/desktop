@@ -4572,6 +4572,7 @@ private async void exercise_ui (Adw.Application app) throws Error {
     editable_track = find_card (rows_page, "song");
     assert (editable_track != null && editable_track.activate_action ("playlist.remove", null));
     yield wait_pane (window.music);
+    assert (has_label (rows_page, "Removed “Second fixture song” from playlist"));
     yield library.run ((r) => { assert (r.playlists.entries (playlist.id).length == 1); });
     Storage.Playlist? mirror = null;
     yield library.run ((r) => {
