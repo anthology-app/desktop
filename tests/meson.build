@@ -105,7 +105,10 @@ if get_option('native_app')
   improvement_tests = executable('test-playback-improvements', files('playback-doubles.vala', 'test_playback_improvements.vala'),
     dependencies: core_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
-  test('prepared transitions and bounded playback recovery', improvement_tests, args: ['-x', '/playback/improvements/interruption'], timeout: 45)
+  test('prepared transitions and bounded playback recovery', improvement_tests, args: [
+    '-x', '/playback/improvements/interruption', '-x', '/playback/improvements/automatic-video-quality'], timeout: 45)
+  test('automatic quality during sustained and recovering stalls', improvement_tests,
+    args: ['-p', '/playback/improvements/automatic-video-quality'], timeout: 40)
   test('early EOF and frozen playback recovery', improvement_tests, args: ['-p', '/playback/improvements/interruption'], timeout: 55)
   health_tests = executable('test-helper-health', files('test_helper_health.vala'),
     dependencies: core_dep,

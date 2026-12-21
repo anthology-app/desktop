@@ -317,17 +317,46 @@ private async void automatic_quality_checks () throws Error {
     yield c.add (second, "video", true);
     assert (c.loaded && provider.last_height == 720);
     c.seek (38);
+    // A delayed lower-quality lookup must not discard a recovering stream.
+    int loads = player.loads;
+    int stops = player.stops;
+    provider.slow = true;
+    provider.response_delay_ms = 350;
     player.stalled = true;
     player.buffer_changed ();
     calls = provider.calls;
     yield wait_ms (100);
     assert (provider.calls == calls);
+    for (int i = 0; i < 900 && !provider.resolving; i++) yield wait_ms ();
+    assert (provider.resolving && provider.last_height == 480 && c.loaded && !c.busy);
+    player.stalled = false;
+    player.buffer_changed ();
+    for (int i = 0; i < 100 && provider.resolving; i++) yield wait_ms ();
+    assert (provider.cancelled && c.loaded && player.loads == loads && player.stops == stops);
+
+    // If the stall persists, reuse the prepared result and the latest position.
+    player.seconds = 51;
+    player.stalled = true;
+    player.buffer_changed ();
+    for (int i = 0; i < 1000 && player.loads == loads; i++) yield wait_ms ();
+    player.stalled = false;
+    player.buffer_changed ();
+    provider.slow = false;
+    assert (provider.calls == calls + 2 && player.loads == loads + 1);
+    assert (c.loaded && provider.last_height == 480 && player.position == 51 && !player.paused);
+    assert (player.caption_url == "https://fixture.invalid/manual");
+
+    // No available lower format is not a reason to reload the same stream.
+    provider.unavailable_height = 360;
+    stops = player.stops;
+    calls = provider.calls;
+    player.stalled = true;
+    player.buffer_changed ();
     for (int i = 0; i < 900 && provider.calls == calls; i++) yield wait_ms ();
     player.stalled = false;
     player.buffer_changed ();
-    for (int i = 0; i < 100 && !c.loaded; i++) yield wait_ms ();
-    assert (c.loaded && provider.last_height == 480 && player.position == 38 && !player.paused);
-    assert (player.caption_url == "https://fixture.invalid/manual");
+    assert (provider.calls == calls + 1 && player.stops == stops && c.loaded && c.playback_error == "");
+    provider.unavailable_height = -1;
 
     // Live resolution has no adaptive ceiling. A switch cancels queued recovery.
     var live = new MediaItem ("ccccccccccc", "live", "Live fixture"); live.live = true;
