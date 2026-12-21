@@ -5104,16 +5104,17 @@ private void guard_fixture_input () {
     });
 }
 
-private static int invalid_snapshot;
+private static int invalid_layout;
 
 int main (string[] args) {
-    if (Environment.get_variable ("ANTHOLOGY_UI_CHECK") == "motion") {
+    if (Environment.get_variable ("ANTHOLOGY_UI_CHECK") in new string[] {"motion", "music-details"}) {
         // Keep GTK diagnostics visible and fail on the allocation regression.
         Log.set_writer_func ((level, fields) => {
-            if ((level & LogLevelFlags.LEVEL_WARNING) != 0) {
+            if ((level & (LogLevelFlags.LEVEL_WARNING | LogLevelFlags.LEVEL_CRITICAL)) != 0) {
                 string message = Log.writer_format_fields (level, fields, false);
-                if (message.contains ("Trying to snapshot GtkBox") && message.contains ("without a current allocation"))
-                    AtomicInt.set (ref invalid_snapshot, 1);
+                if ((message.contains ("Trying to snapshot GtkBox") && message.contains ("without a current allocation")) ||
+                    (message.contains ("reports a minimum height") && message.contains ("Expect overlapping widgets")))
+                    AtomicInt.set (ref invalid_layout, 1);
             }
             return Log.writer_default (level, fields);
         });
@@ -5157,5 +5158,5 @@ int main (string[] args) {
         });
     });
     app.run (args);
-    return AtomicInt.get (ref invalid_snapshot) != 0 ? 1 : result;
+    return AtomicInt.get (ref invalid_layout) != 0 ? 1 : result;
 }
