@@ -35,6 +35,8 @@ The transaction table reports the p95 independently for each duration. The initi
 
 ## MCP playback and permission changes
 
+See the [repeat MCP benchmark](mcp.md#10000-track-measurements) for three additional runs, concurrent client coverage and multilingual substring search costs.
+
 The benchmark now ends with an adjacent move and undo of the same occurrence near the end of the synced 10,000-entry playlist. It checks the restored occurrence ID. This additional probe ran on both versions. The baseline used the source from `7e84d10` with just this extra measurement in the test harness. Three runs of each development build used fresh temporary libraries on the same host in order A, B, B, A, B, A. A was the baseline. The table shows median and range across runs, in milliseconds. The first five rows summarize per-run p95 values, with 35 samples each for ordinary calls and seven for concurrent calls. The final row measures one pair per run.
 
 | Operation | Baseline median (range) | Updated median (range) |

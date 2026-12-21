@@ -180,13 +180,16 @@ namespace Anthology {
                     var token = begin_request (id, key);
                     if (token != null) read_resource.begin (id, key, uri, token);
                 } else {
-                    if (method == "resources/subscribe") {
-                        if (!subscribed (uri) && subscriptions.size () >= MAX_SUBSCRIPTIONS) {
+                    if (method == "resources/unsubscribe") subscriptions.remove (uri);
+                    else if (!subscribed (uri)) {
+                        if (subscriptions.size () >= MAX_SUBSCRIPTIONS) {
                             reply_error (id, -32000, "Unsubscribe from another resource first.");
                             return;
                         }
+                        // A repeated subscribe must not acknowledge changes
+                        // still waiting for the coalescing timer.
                         subscriptions[uri] = tools.resource_version (uri);
-                    } else subscriptions.remove (uri);
+                    }
                     reply (id, new Json.Object ());
                 }
                 return;

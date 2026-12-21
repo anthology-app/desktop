@@ -52,7 +52,7 @@ SponsorBlock segment reads reuse the current player's validated segments, with `
 
 ## Resources and limits
 
-All resources support `resources/read`, `resources/subscribe` and `resources/unsubscribe`. After `notifications/resources/updated`, read again for fresh data. Notifications coalesce changes over 250 ms. Position, frame counters and bitrate are snapshots on demand.
+All resources support `resources/read`, `resources/subscribe` and `resources/unsubscribe`. After `notifications/resources/updated`, read again for fresh data. Notifications coalesce changes over 250 ms. Subscribing again to the same URI keeps the existing subscription and preserves any pending update. Position, frame counters and bitrate are snapshots on demand.
 
 - `anthology://playback` mirrors `now_playing`.
 - `anthology://queue/music` and `anthology://queue/video` return the first page of the queue.
@@ -61,3 +61,40 @@ All resources support `resources/read`, `resources/subscribe` and `resources/uns
 - `anthology://downloads` returns the first page of jobs with Manage Downloads enabled.
 
 Each of up to 16 sessions can have eight outstanding calls and 12 subscriptions. Use distinct JSON-RPC request IDs. Send `notifications/cancelled` with the original `requestId` to cancel a pending call. Ordinary requests are limited to 32 KiB. A separate bounded allowance applies to Music pagination tokens.
+
+## Offline validation
+
+Run the registered test and the optional synthetic benchmark from the repository root. Both use a temporary library, local Unix sockets and simulated providers. No desktop instance is required.
+
+```sh
+meson test -C build 'local MCP stdio, tool calls and server lifecycle' --print-errorlogs
+ANTHOLOGY_MCP_BENCHMARK=1 build/tests/test-mcp build/src/anthology
+```
+
+The fixture starts three stdio clients. Two issue the same request ID in separate sessions. Terminating one bridge cancels only its own lookup. Changing permissions then closes both surviving clients, including a download subscriber with an outstanding lookup. After reconnection, history-only and download-only items disappear from the same all-sources search and from the nested library snapshot. The fixture also checks a 10,000-entry queue, cancelled playback switches, stale chapter selections and repeated subscriptions. It checks serialized responses for synthetic provider diagnostics, stream and caption URLs and the temporary state path. The response builders have no fields for proxy credentials or pairing secrets. This covers application-generated data. A user-provided playlist title or public description is still shared verbatim.
+
+### 10,000-track measurements
+
+Three x86_64 development runs used fresh libraries on the same host. Values below are medians and ranges of the per-run statistic in milliseconds. The [earlier measurements](storage-measurement.md#mcp-playback-and-permission-changes) used different host loads. These figures describe observed variation, without attributing a speed change to the subscription fix.
+
+| Operation | Samples per run | Median (range), ms |
+| --- | ---: | ---: |
+| Playlist page p95 | 35 | 0.54 (0.53–0.69) |
+| ASCII search p95 | 35 | 11.30 (11.13–11.71) |
+| Simulated cold provider | 1 | 2500.41 (2500.40–2500.41) |
+| Warm provider p95 | 35 | 0.09 (0.08–0.12) |
+| Warm provider median | 35 | 0.062 (0.061–0.062) |
+| Interleaved ping p95 | 35 | 0.029 (0.028–0.032) |
+| Concurrent playlist page p95 | 7 | 0.86 (0.86–1.07) |
+| Concurrent ASCII search p95 | 7 | 26.57 (25.42–27.99) |
+| Concurrent download page p95 | 7 | 0.35 (0.24–0.36) |
+| Adjacent move and undo | 1 | 1.62 (1.26–1.70) |
+| Multilingual all-match median | 15 | 24.56 (24.43–24.70) |
+| Multilingual one-in-five match median | 15 | 16.43 (16.33–41.66) |
+| Multilingual miss median | 15 | 10.04 (9.92–10.43) |
+
+The provider ran once per benchmark. Cache hits still include stdio transport, JSON parsing, validation and response construction. The small p95 variation overlapped the earlier range, with stable hit medians. No cache change was justified.
+
+After the concurrent phase the fixture rewrites the same 10,000 titles in Latin, Japanese, Greek, Arabic and Cyrillic scripts. Playlist-only searches cover a decomposed query matching every title, an uppercase accented query matching a decomposed prefix in one fifth of titles, and a miss. The high one-in-five result in one run remains unexplained. The multilingual and ASCII phases use different membership filters and loads.
+
+Local substring search folds candidate titles and folds matching titles again for ranking. A trial that grouped and folded all candidates before filtering reduced the all-match median to 18.82 ms but raised the miss median to 18.28 ms. The original query was retained. The scan still scales with collection size.

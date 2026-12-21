@@ -5,6 +5,7 @@ private class Client : Object {
     private DataInputStream input;
     private OutputStream output;
     private int next_id;
+    private Queue<Json.Object> notices = new Queue<Json.Object> ();
 
     public Client (string executable) throws Error {
         process = new Subprocess (SubprocessFlags.STDIN_PIPE | SubprocessFlags.STDOUT_PIPE |
@@ -21,14 +22,24 @@ private class Client : Object {
     public async Json.Object receive () throws Error {
         string? line = yield input.read_line_async (Priority.DEFAULT, null);
         assert (line != null);
+        assert (line.validate () && !line.contains ("example.invalid/fixture.vtt") && !line.contains ("private-canary") &&
+                !line.contains (Environment.get_user_runtime_dir ()));
         return Json.from_string (line).dup_object ();
+    }
+
+    public async Json.Object notice () throws Error {
+        if (!notices.is_empty ()) return notices.pop_head ();
+        return yield receive ();
     }
 
     public async Json.Object request (string method, string args = "{}") throws Error {
         int id = ++next_id;
         yield send ("""{"jsonrpc":"2.0","id":%d,"method":"%s","params":%s}""".printf (id, method, args));
         var reply = yield receive ();
-        while (!reply.has_member ("id")) reply = yield receive ();
+        while (!reply.has_member ("id")) {
+            notices.push_tail (reply);
+            reply = yield receive ();
+        }
         assert (reply.get_int_member ("id") == id);
         return reply;
     }
@@ -76,11 +87,23 @@ private class TestCommunity : CommunityService {
 
 private class MusicPagingProvider : FakeProvider {
     private string continuation = string.nfill (30000, 'a');
+    public Cancellable? pending_request;
 
     public override async Json.Object request_page (string mode, string operation, string value,
         Json.Object? options = null, Cancellable? cancel = null) throws Error {
+        if (operation == "video_search" && value == "pending fixture" && cancel != null) {
+            pending_request = cancel;
+            var source = new CancellableSource (cancel);
+            source.set_callback (() => { request_page.callback (); return Source.REMOVE; });
+            source.attach (MainContext.default ());
+            yield;
+            cancel.set_error_if_cancelled ();
+        }
+        if (operation == "video_search" && value == "provider error")
+            throw new HelperError.NETWORK ("Synthetic private-canary diagnostic");
         var result = yield base.request_page (mode, operation, value, options, cancel);
         if (operation == "resolve_video") {
+            result.set_array_member ("streams", Json.from_string ("""[{"url":"https://example.invalid/private-canary"}]""").dup_array ());
             result.set_array_member ("chapters", Json.from_string ("""[{"title":"Intro","start_seconds":0,"end_seconds":25},
                 {"title":"Main","start_seconds":25,"end_seconds":120}]""").dup_array ());
             result.set_array_member ("subtitles", Json.from_string ("""[{"language":"fr","automatic":false,"format":"vtt",
@@ -150,6 +173,8 @@ private async void exercise (string executable, string directory) throws Error {
     yield client.initialize ();
     var tools = yield client.request ("tools/list");
     assert (tools.get_object_member ("result").get_array_member ("tools").get_length () == 22);
+    var failure = yield client.request ("tools/call", """{"name":"search","arguments":{"query":"provider error"}}""");
+    assert (failure.get_object_member ("result").get_boolean_member ("isError"));
 
     var video = yield client.tool ("search", """{"query":"fixture","mode":"video","limit":1}""");
     assert (video.get_array_member ("items").get_object_element (0).get_string_member ("kind") == "video");
@@ -200,10 +225,15 @@ private async void exercise (string executable, string directory) throws Error {
     assert ((yield client.tool ("now_playing")).get_string_member ("state") == "paused");
 
     const string LIBRARY = """{"uri":"anthology://library/music"}""";
-    yield client.request ("resources/subscribe", LIBRARY);
+    for (int repeat = 0; repeat < 13; repeat++) {
+        var response = yield client.request ("resources/subscribe", LIBRARY);
+        assert (response.has_member ("result"));
+    }
     var created = yield client.tool ("edit_playlist", """{"mode":"music","action":"create","title":"Fixture playlist"}""");
     string playlist = created.get_object_member ("playlist").get_string_member ("id");
-    var library_notice = yield client.receive ();
+    // A repeat subscribe inside the coalescing window must not discard the update.
+    yield client.request ("resources/subscribe", LIBRARY);
+    var library_notice = yield client.notice ();
     assert (library_notice.get_object_member ("params").get_string_member ("uri") == "anthology://library/music");
     yield client.request ("resources/unsubscribe", LIBRARY);
     var library_read = yield client.request ("resources/read", LIBRARY);
@@ -212,7 +242,7 @@ private async void exercise (string executable, string directory) throws Error {
     string resource = """{"uri":"anthology://playlist/%s"}""".printf (playlist);
     yield client.request ("resources/subscribe", resource);
     yield client.tool ("edit_playlist", """{"action":"append","playlist_id":"%s","id":"aaaaaaaaaaa"}""".printf (playlist));
-    var playlist_notice = yield client.receive ();
+    var playlist_notice = yield client.notice ();
     assert (playlist_notice.get_object_member ("params").get_string_member ("uri") == "anthology://playlist/" + playlist);
     yield client.request ("resources/unsubscribe", resource);
     var snapshot = yield client.request ("resources/read", resource);
@@ -236,13 +266,57 @@ private async void exercise (string executable, string directory) throws Error {
         assert (!backup.contains ("mcp_enabled") && !backup.contains ("mcp_permissions"));
     });
 
+    const string RESTRICTED = """{"query":"Restricted fixture","mode":"music"}""";
+    string restricted_job = "";
+    yield library.run ((r) => {
+        var history_only = r.catalog.save_media ("eeeeeeeeeee", "song", "Restricted fixture history");
+        assert (r.activity.record_play (history_only.id, "music"));
+        var job_only = r.catalog.save_media ("fffffffffff", "song", "Restricted fixture downloads");
+        restricted_job = r.downloads.request (job_only.id, "audio", 0, directory).id;
+    });
+    var unrestricted = yield client.tool ("search_library", RESTRICTED);
+    assert (unrestricted.get_array_member ("items").get_length () == 2);
+    var observer = new Client (executable);
+    yield observer.initialize ();
+    yield observer.request ("resources/subscribe", """{"uri":"anthology://downloads"}""");
+    const string PENDING = """{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"search","arguments":{"query":"pending fixture"}}}""";
+    yield observer.send (PENDING);
+    yield observer.request ("ping");
+    var revoked = provider.pending_request;
+    assert (revoked != null && !revoked.is_cancelled ());
+    var transient_client = new Client (executable);
+    yield transient_client.initialize ();
+    yield transient_client.send (PENDING);
+    yield transient_client.request ("ping");
+    var abandoned = provider.pending_request;
+    assert (abandoned != null && abandoned != revoked && !abandoned.is_cancelled ());
+    transient_client.process.force_exit ();
+    yield transient_client.process.wait_async ();
+    if (!abandoned.is_cancelled ()) {
+        var disconnected = new CancellableSource (abandoned);
+        disconnected.set_callback (() => { exercise.callback (); return Source.REMOVE; });
+        disconnected.attach (MainContext.default ());
+        yield;
+    }
+    yield client.tool ("now_playing");
+    assert (!revoked.is_cancelled ());
     yield server.set_permissions (McpServer.PLAYBACK);
     yield client.expect_disconnect ();
+    yield observer.expect_disconnect ();
+    assert (revoked.is_cancelled ());
     var controller = new Client (executable);
     yield controller.initialize ();
     yield controller.tool ("control_playback", """{"action":"pause"}""");
     yield controller.denied ("edit_playlist", """{"action":"create","title":"Denied"}""");
     yield controller.denied ("play_personalized");
+    var restricted = yield controller.tool ("search_library", RESTRICTED);
+    assert (restricted.get_array_member ("items").get_length () == 0);
+    var resources = yield controller.request ("resources/list");
+    assert (resources.get_object_member ("result").get_array_member ("resources").get_length () == 5);
+    var nested = yield controller.request ("resources/read", LIBRARY);
+    assert (!nested.get_object_member ("result").get_array_member ("contents").get_object_element (0)
+        .get_string_member ("text").contains ("Restricted fixture"));
+    yield library.run ((r) => { r.downloads.release_individual (restricted_job); });
     yield controller.denied ("search_library", """{"category":"history","query":"fixture"}""");
     var limited = yield controller.tool ("search_library", """{"mode":"music","query":"anthology sessions"}""");
     assert (limited.get_array_member ("items").get_length () > 0);
@@ -441,14 +515,20 @@ private async void benchmark (string executable, PlaybackCoordinator player, Lib
         yield;
     }
     if (failure != null) throw failure;
+    int64[] pings = new int64[warm.length];
     for (int i = 0; i < warm.length; i++) {
         int64 start = get_monotonic_time ();
         yield client.tool ("search", QUERY);
         warm[i] = get_monotonic_time () - start;
+        start = get_monotonic_time ();
+        yield client.request ("ping");
+        pings[i] = get_monotonic_time () - start;
     }
     assert (provider.calls == 1);
     stdout.printf ("MCP playlist p95 %.2f ms, local search p95 %.2f ms, cold provider %.2f ms, warm provider p95 %.2f ms\n",
         p95 (pages), p95 (searches), cold_micros / 1000.0, p95 (warm));
+    stdout.printf ("MCP ping p95 %.3f ms, warm provider median %.3f ms [%.3f–%.3f]\n",
+        p95 (pings), warm[warm.length / 2] / 1000.0, warm[0] / 1000.0, warm[warm.length - 1] / 1000.0);
     yield saved.library.run_timed ((r) => {
         r.downloads.save_plan (new Storage.DownloadPlan (playlist_id, "audio", 0, directory));
         r.downloads.reconcile (r.playlists, r.catalog);
@@ -462,9 +542,34 @@ private async void benchmark (string executable, PlaybackCoordinator player, Lib
     stdout.printf ("10,000-entry adjacent move and undo %.2f ms\n", (get_monotonic_time () - move_start) / 1000.0);
     var restored_page = yield client.tool ("library", args);
     assert (restored_page.get_array_member ("items").get_object_element (0).get_string_member ("entry_id") == entry);
+    yield benchmark_multilingual (saved.library, client);
     yield server.close ();
     yield client.expect_disconnect ();
     yield remote.expect_disconnect ();
+}
+
+private async void benchmark_multilingual (Storage.Library library, Client client) throws Error {
+    // Reuse the same tracks and memberships after finishing the ASCII comparison.
+    string[] titles = {"Café", "東京", "Μουσική", "أغنية", "Песня"};
+    for (int start = 0; start < 10000; start += 500) {
+        yield library.run ((r) => {
+            for (int i = start; i < start + 500; i++)
+                r.catalog.save_media ("%011d".printf (i), "song", "%s — Étude %05d".printf (titles[i % titles.length], i));
+        });
+    }
+    foreach (string query in new string[] {"éTUDE", "CAFÉ", "missing"}) {
+        int64[] samples = new int64[15];
+        string args = """{"query":"%s","mode":"music","category":"playlists","limit":20}""".printf (query);
+        for (int i = 0; i < samples.length; i++) {
+            int64 start = get_monotonic_time ();
+            var page = yield client.tool ("search_library", args);
+            samples[i] = get_monotonic_time () - start;
+            assert (page.get_array_member ("items").get_length () == (query == "missing" ? 0 : 20));
+        }
+        double tail = p95 (samples);
+        stdout.printf ("Multilingual %s median %.2f ms [%.2f–%.2f]\n", query,
+            samples[samples.length / 2] / 1000.0, samples[0] / 1000.0, tail);
+    }
 }
 
 private async void benchmark_contention (Storage.Library library, Client client, string page_args,
@@ -552,7 +657,7 @@ private async void verify_new_tools (Client client, FakeProvider provider, Stora
     var entry_ids = added.get_array_member ("entry_ids");
     assert (entry_ids.get_length () == 3);
     assert (entry_ids.get_string_element (0) != entry_ids.get_string_element (2));
-    var notice = yield client.receive ();
+    var notice = yield client.notice ();
     assert (notice.get_string_member ("method") == "notifications/resources/updated");
     assert (notice.get_object_member ("params").get_string_member ("uri") == "anthology://queue/music");
     yield client.request ("resources/unsubscribe", QUEUE);
