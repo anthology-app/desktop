@@ -4329,8 +4329,15 @@ private async void exercise_ui (Adw.Application app) throws Error {
     assert (results_scroll != null && results_scroll.vadjustment.upper > results_scroll.vadjustment.page_size);
     results_scroll.vadjustment.value = double.min (160, results_scroll.vadjustment.upper - results_scroll.vadjustment.page_size);
     double saved_scroll = results_scroll.vadjustment.value;
-    window.show_player (); yield delay ();
-    window.lookup_action ("back").activate (null); yield delay ();
+    var player_stack = pane.get_parent () as Gtk.Stack;
+    assert (player_stack != null);
+    window.show_player ();
+    yield wait_for_stack_page (player_stack, "player");
+    window.lookup_action ("back").activate (null);
+    // The stack helper waits for the first paint after the transition.
+    // BrowsePane restores the saved adjustment on its second layout tick.
+    yield wait_for_stack_page (player_stack, "browse");
+    yield paint_frame (results_scroll);
     assert (window.visible_page == "browse" && window.video.search.text == "Fixture");
     if (Math.fabs (results_scroll.vadjustment.value - saved_scroll) >= 1)
         stderr.printf ("Watch Back scroll offset: expected %.2f, actual %.2f\n", saved_scroll, results_scroll.vadjustment.value);

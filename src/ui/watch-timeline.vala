@@ -12,6 +12,8 @@ namespace Anthology {
         private bool closing;
         private int requests;
         private Gtk.Expander chapters;
+        private Gtk.Scrollbar scrollbar;
+        private uint scrollbar_tick;
         private ListStore chapter_rows = new ListStore (typeof (MediaTimestamp));
 
         public bool working { get { return requests > 0; } }
@@ -36,17 +38,27 @@ namespace Anthology {
             scroll.propagate_natural_height = true;
             scroll.child = list;
             // Give the scrollbar its own space below the chapter cards.
-            var scrollbar = new Gtk.Scrollbar (Gtk.Orientation.HORIZONTAL, scroll.hadjustment);
+            scrollbar = new Gtk.Scrollbar (Gtk.Orientation.HORIZONTAL, scroll.hadjustment);
             scrollbar.visible = false;
-            scroll.hadjustment.changed.connect (() => {
-                scrollbar.visible = scroll.hadjustment.upper > scroll.hadjustment.page_size;
-            });
+            scroll.hadjustment.changed.connect (schedule_scrollbar);
             var strip = new Gtk.Box (Gtk.Orientation.VERTICAL, 4);
             strip.margin_top = 8;
             strip.append (scroll);
             strip.append (scrollbar);
             chapters.child = strip;
             append (chapters);
+        }
+
+        private void schedule_scrollbar () {
+            // The list updates its adjustment during allocation. Changing the
+            // next sibling's visibility then invalidates GtkBox's child sizes.
+            if (closing || scrollbar_tick != 0) return;
+            scrollbar_tick = add_tick_callback (() => {
+                scrollbar_tick = 0;
+                var adjustment = scrollbar.adjustment;
+                scrollbar.visible = adjustment.upper > adjustment.page_size;
+                return Source.REMOVE;
+            });
         }
 
         private Gtk.ListView create_chapter_list () {
@@ -160,6 +172,10 @@ namespace Anthology {
         public void stop () {
             if (closing) return;
             closing = true;
+            if (scrollbar_tick != 0) {
+                remove_tick_callback (scrollbar_tick);
+                scrollbar_tick = 0;
+            }
             cancel_lookup ();
             set_playback (null);
         }

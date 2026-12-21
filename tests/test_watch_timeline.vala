@@ -99,11 +99,18 @@ private async void exercise () throws Error {
     var chapters = (Gtk.Expander) timeline.get_first_child ();
     assert (chapters.get_mapped () && chapters.get_next_sibling () == null);
     chapters.expanded = true;
-    yield delay (80);
     var chapter_list = (Gtk.ListView) find_class (chapters, "chapter-timestamps");
-    assert (chapter_list != null && chapter_list.get_mapped () && chapter_list.model.get_n_items () == 12);
+    assert (chapter_list != null && chapter_list.model.get_n_items () == 12);
     assert (chapter_list.orientation == Gtk.Orientation.HORIZONTAL);
     var scroll = (Gtk.ScrolledWindow) chapter_list.get_parent ();
+    var bar = scroll.get_next_sibling () as Gtk.Scrollbar;
+    assert (bar != null);
+    for (int i = 0; i < 150 && (!bar.get_mapped () || bar.get_height () <= 0); i++) yield delay ();
+    assert (chapter_list.get_mapped () && bar.get_mapped () && bar.get_width () > 0 && bar.get_height () > 0);
+    Graphene.Rect list_bounds, bar_bounds;
+    assert (bar.compute_bounds (scroll, out bar_bounds));
+    assert (chapter_list.compute_bounds (scroll, out list_bounds));
+    assert (bar_bounds.origin.y >= list_bounds.origin.y + list_bounds.size.height);
     assert (scroll.hadjustment.upper > scroll.hadjustment.page_size);
     assert (scroll.vadjustment.upper <= scroll.vadjustment.page_size);
     assert (provider.details_requests == 0);
@@ -116,7 +123,7 @@ private async void exercise () throws Error {
         yield capture (window, theme == Adw.ColorScheme.FORCE_LIGHT ? "watch-chapters-light" : "watch-chapters-dark");
     }
     chapter_list.scroll_to (11, Gtk.ListScrollFlags.FOCUS, null);
-    yield delay (80);
+    for (int i = 0; i < 150 && scroll.hadjustment.value <= 0; i++) yield delay ();
     assert (scroll.hadjustment.value > 0 && window.get_focus ().is_ancestor (chapter_list));
     chapter_list.activate (11);
     assert (backend.position == 110);
@@ -141,6 +148,9 @@ private async void exercise () throws Error {
     yield wait_done (timeline);
     assert (provider.details_requests == 2 && chapters.get_mapped () && !chapters.expanded);
     assert (chapter_list.model.get_n_items () == 1);
+    chapters.expanded = true;
+    for (int i = 0; i < 150 && (!chapter_list.get_mapped () || bar.visible); i++) yield delay ();
+    assert (chapter_list.get_mapped () && !bar.visible);
 
     var empty_fallback = new MediaItem ("ddddddddddd", "video", "Video with no public chapters");
     yield coordinator.add (empty_fallback, "video", true);
