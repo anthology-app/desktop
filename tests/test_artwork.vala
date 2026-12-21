@@ -147,8 +147,17 @@ private async void advanced_suite () throws Error {
     yield ArtworkCache.configure (0);
     var memory = yield ArtworkCache.load (uri);
     calls = transport.calls;
-    assert ((yield ArtworkCache.load (uri)) == memory && transport.calls == calls);
+    var repeated = yield ArtworkCache.load (uri);
+    assert (repeated == memory && transport.calls == calls);
     assert (!FileUtils.test (cache_path (uri), FileTest.EXISTS));
+    // The order queue owns a reference in addition to the texture index.
+    // Let the load callback unwind before checking its final release.
+    var released = WeakRef (memory);
+    memory = repeated = null;
+    Idle.add (() => { advanced_suite.callback (); return Source.REMOVE; }); yield;
+    assert (released.get () != null);
+    ArtworkCache.release_memory ();
+    assert (released.get () == null);
     yield ArtworkCache.clear (); yield ArtworkCache.configure (2);
 
     // Disk eviction follows access order and counts images regardless of their byte sizes.

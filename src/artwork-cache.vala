@@ -226,7 +226,9 @@ namespace Anthology {
 
         public static void release_memory () {
             if (textures != null) textures.remove_all ();
-            if (memory_order != null) memory_order.clear ();
+            // Queue.clear only frees the links. Replacing the queue lets Vala
+            // unref every entry, including its decoded texture.
+            if (memory_order != null) memory_order = new Queue<ArtworkEntry> ();
             memory_bytes = 0;
         }
 
@@ -491,7 +493,7 @@ namespace Anthology {
                 yield trim_disk ();
             } catch (Error ignored) {
                 // A cancelled or failed rename may have written only one file.
-                disk_entries = null; disk_order.clear (); disk_bytes = 0;
+                reset_disk_index ();
             } // Cache failures never interrupt playback.
             finally { release_disk (); }
             if (!clearing && job.generation == generation) schedule_prune ();
@@ -578,7 +580,7 @@ namespace Anthology {
                 retained_images = next;
                 if (disk_entries != null) yield trim_disk ();
             } catch (Error ignored) {
-                disk_entries = null; disk_order.clear (); disk_bytes = 0;
+                reset_disk_index ();
             } finally { release_disk (); }
             if (!fetching_covers && pending_covers != null && pending_covers.size () > 0)
                 fetch_song_covers.begin ();
@@ -631,13 +633,19 @@ namespace Anthology {
                 retained_download_images = next;
                 if (disk_entries != null) yield trim_disk ();
             } catch (Error ignored) {
-                disk_entries = null; disk_order.clear (); disk_bytes = 0;
+                reset_disk_index ();
             } finally { release_disk (); }
         }
 
         private static async void remove_file (string name) throws Error {
             try { yield File.new_for_path (Path.build_filename (directory (), name)).delete_async (Priority.LOW, null); }
             catch (IOError.NOT_FOUND ignored) {}
+        }
+
+        private static void reset_disk_index () {
+            disk_entries = null;
+            disk_order = new Queue<ArtworkDiskEntry> ();
+            disk_bytes = 0;
         }
 
         private static void remember_disk (ArtworkDiskEntry entry) {
@@ -650,8 +658,8 @@ namespace Anthology {
         // explicit maintenance and one idle pass after a burst reconcile disk.
         private static async void scan_disk () throws Error {
             var files = yield entries ();
+            reset_disk_index ();
             disk_entries = new HashTable<string, ArtworkDiskEntry> (str_hash, str_equal);
-            disk_order.clear (); disk_bytes = 0;
             var images = new GLib.List<ArtworkDiskEntry> ();
             foreach (var file in files) if (cache_name (file.get_name ()) && file.get_file_type () == FileType.REGULAR) {
                 uint64 touched = file.get_attribute_uint64 ("time::modified") * 1000000 + file.get_attribute_uint32 ("time::modified-usec");
@@ -712,7 +720,7 @@ namespace Anthology {
                 try {
                     yield scan_disk ();
                     yield trim_disk ();
-                } catch (Error ignored) { disk_entries = null; disk_order.clear (); disk_bytes = 0; }
+                } catch (Error ignored) { reset_disk_index (); }
                 finally { release_disk (); }
             } while (prune_pending);
             pruning = false;
@@ -732,7 +740,7 @@ namespace Anthology {
             try {
                 var files = yield entries ();
                 foreach (var entry in files) yield remove_file (entry.get_name ());
-            } finally { disk_entries = null; disk_order.clear (); disk_bytes = 0; clearing = false; release_disk (); }
+            } finally { reset_disk_index (); clearing = false; release_disk (); }
         }
     }
 }
