@@ -313,7 +313,9 @@ private void assert_uniform_grid (Gtk.Widget widget) {
     assert (cards.length > 0);
     foreach (var card in cards) {
         assert (card.get_height () > 0);
-        var grid = card.get_ancestor (typeof (Gtk.FlowBox));
+        var grid = card.get_ancestor (typeof (Gtk.FlowBox)) ?? card.get_ancestor (typeof (Gtk.GridView)) ??
+            card.get_ancestor (typeof (Gtk.Box));
+        assert (grid != null);
         foreach (var sibling in mapped_grid_cards (grid)) {
             assert ((sibling.get_height () - card.get_height ()).abs () <= 1);
             assert (sibling.item.kind == card.item.kind || (sibling.item.kind in new string[] {"video", "live"} &&
@@ -767,7 +769,7 @@ private void assert_video_control_row (Gtk.Widget window) {
 }
 
 private Gtk.Widget? find_video_surface (Gtk.Widget widget) {
-    if (widget is Gtk.DrawingArea) return widget;
+    if (widget is Gtk.DrawingArea && !widget.has_css_class ("sponsor-markers")) return widget;
     for (var child = widget.get_first_child (); child != null; child = child.get_next_sibling ()) {
         var found = find_video_surface (child); if (found != null) return found;
     }
@@ -4654,7 +4656,7 @@ private async void exercise_ui (Adw.Application app) throws Error {
     assert (!window.music.home.activate_action ("home.reset", null));
     assert (find_menu (window.music.home, "Home options") == null);
     var menu_model = find_main_menu (window).menu_model;
-    string[] expected_menu = {"Preferences", "Help", "Keyboard Shortcuts", "About Anthology", "Quit"};
+    string[] expected_menu = {"Playback Statistics", "Preferences", "Help", "Keyboard Shortcuts", "About Anthology", "Quit"};
     assert (menu_model.get_n_items () == expected_menu.length);
     for (int index = 0; index < expected_menu.length; index++)
         assert (menu_model.get_item_attribute_value (index, Menu.ATTRIBUTE_LABEL, VariantType.STRING).get_string () == expected_menu[index]);
