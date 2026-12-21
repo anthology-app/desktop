@@ -93,7 +93,7 @@ private async void exercise () throws Error {
         yield delay (250);
         assert (dialog.get_width () <= width);
         foreach (string title in new string[] {"Playback Setup", "Search and Browsing", "Playback and Queues", "Library and Downloads",
-                "History and Privacy", "Sync With Android", "Connect an MCP Client"}) {
+                "History and Privacy", "Community Services", "Sync With Android", "Connect an MCP Client"}) {
             var topic = find_topic (dialog, title);
             assert (topic != null && !topic.expanded);
         }

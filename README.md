@@ -54,14 +54,15 @@ Watch YouTube and listen to YouTube Music without a Google account. Anthology ke
 - Keep playback and downloads running in the system tray on supported desktops.
 - Pause or clear search and playback history independently. Live YouTube suggestions are off by default.
 - Configure an HTTP proxy or use your system’s network settings.
-- Connect an MCP client to the optional [local MCP server](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data#local-mcp-server) to control playback and manage your library.
+- Open **Playback Statistics** to check the active decoder, video resolution, buffering and dropped frames. The player tries direct GPU decoding when compatible and can fall back to copy-based or software decoding.
+- Connect a client to the optional [local MCP server](docs/development.md#local-mcp-server). Access starts read-only. Allow playback control, library changes, downloads and history separately.
 
 ### Optional community services
 
 These services are off by default. See [what each service receives](https://github.com/anthology-app/desktop/wiki/Settings-and-Local-Data#optional-community-services) before enabling it.
 
-- **SponsorBlock** skips sponsored segments and other categories you choose.
-- **DeArrow** replaces clickbait titles and thumbnails with community alternatives.
+- **SponsorBlock** marks segments on the timeline. Choose automatic skipping, a manual prompt or neither for each category. You can undo a skip or jump to a highlight.
+- **DeArrow** offers community titles and thumbnails. Choose **Show Original Metadata** in a video’s menu to switch back temporarily.
 - **Return YouTube Dislike** shows estimated dislike counts.
 
 ## License

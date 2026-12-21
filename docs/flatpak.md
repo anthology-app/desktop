@@ -16,6 +16,8 @@ flatpak run com.vysp3r.Anthology
 
 The script stages tracked working tree files, including local edits. Add new source files to Git before building. Builder downloads checksummed dependencies and compiles without network access. It caches dependencies in `build-flatpak/`. Pass `--disable-download` to reuse a complete cache. The script tests both helpers and starts the CLI in the GNOME Platform runtime with networking disabled.
 
+The build enables libmpv VA-API support for both Wayland and X11. The GNOME SDK needs the pinned libXpresent module to build X11 support. No new sandbox permissions are required. Verify **Playback Statistics** on each available display backend with a known supported clip. A successful build alone does not establish which decoder ran.
+
 Test playback, keyboard navigation, file selection, downloads, and desktop controls on a real desktop. The sandbox has network, audio, graphics, Wayland, fallback X11 and tray access. It uses file chooser portals and has no general home directory grant. Data lives under `~/.var/app/com.vysp3r.Anthology/`, separate from the Arch installation. Remove the test build with `flatpak uninstall --user com.vysp3r.Anthology` to keep this data.
 
 ## Update dependencies
