@@ -85,11 +85,30 @@
       ]
     },
     {
+      "name": "libXpresent",
+      "post-install": [
+        "install -Dm644 COPYING /app/share/licenses/libXpresent/COPYING"
+      ],
+      "buildsystem": "autotools",
+      "config-opts": [
+        "--disable-static"
+      ],
+      "sources": [
+        {
+          "type": "archive",
+          "url": "https://xorg.freedesktop.org/archive/individual/lib/libXpresent-1.0.2.tar.xz",
+          "sha256": "4e5b21b4812206a4b223013606ae31170502c1043038777a1ef8f70c09d37602"
+        }
+      ]
+    },
+    {
       "name": "mpv",
       "buildsystem": "meson",
       "config-opts": [
         "--libdir=lib",
         "-Dlibmpv=true",
+        "-Dvaapi-wayland=enabled",
+        "-Dvaapi-x11=enabled",
         "-Dcplayer=false",
         "-Dbuild-date=false",
         "-Dlua=disabled",

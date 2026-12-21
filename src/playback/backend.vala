@@ -20,6 +20,7 @@ namespace Anthology {
         public virtual int video_pixel_height { get { return 0; } }
         public virtual bool network_metered { get { return NetworkMonitor.get_default ().network_metered; } }
         public virtual PlaybackFailure failure () { return PlaybackFailure.UNKNOWN; }
+        public virtual Json.Object statistics () { return new Json.Object (); }
         public virtual void hardware_decoding (bool enabled) {}
         public virtual bool set_normalization (bool enabled) { return !enabled; }
         public virtual bool uses_native_network { get { return false; } }
@@ -64,6 +65,16 @@ namespace Anthology {
         private double last_speed;
         private bool native_file_loaded;
         private bool video_frame_reported;
+        private bool hardware_enabled = true;
+        private bool prefer_copy;
+        internal bool copy_only {
+            get { return prefer_copy; }
+            set {
+                if (prefer_copy == value) return;
+                prefer_copy = value;
+                if (hardware_enabled) apply_decoder ();
+            }
+        }
         private int last_video_width;
         private int last_video_height;
         private PlaybackFailure failure_reason;
@@ -121,13 +132,14 @@ namespace Anthology {
         private MpvBackend.with_player (owned NativePlayer? player, bool display) throws Error {
             native = (owned) player;
             if (native == null) throw new IOError.FAILED ("Cannot initialize libmpv");
+            hardware_enabled = display;
             if (display) setup_view ();
             native.set_wakeup (poll_player);
         }
 
         private void setup_view () {
             view = new Gtk.GLArea ();
-            view.set_use_es (false);
+            view.set_allowed_apis (Gdk.GLAPI.GL);
             view.set_required_version (3, 2);
             view.set_auto_render (false);
             view.hexpand = true;
@@ -140,6 +152,7 @@ namespace Anthology {
                 if (render_context != null) { view.queue_render (); return; }
                 if (native.realize (view) < 0) { emit_failure (PlaybackFailure.VIDEO_OUTPUT); return; }
                 render_context = view.get_context ();
+                if (hardware_enabled) apply_decoder ();
                 ready ();
             });
             view.render.connect (() => {
@@ -197,7 +210,48 @@ namespace Anthology {
             if (!closing && transport_modified) transport_changed ();
         }
 
-        public override void hardware_decoding (bool enabled) { command ({"set", "hwdec", enabled ? "vaapi-copy,nvdec-copy" : "no"}); }
+        public override void hardware_decoding (bool enabled) {
+            if (hardware_enabled == enabled) return;
+            hardware_enabled = enabled;
+            apply_decoder ();
+        }
+
+        private void apply_decoder () {
+            if (closing || native == null) return;
+            string method = copy_only ? "vaapi-copy,nvdec-copy" : native.hwdec ();
+            command ({"set", "hwdec", hardware_enabled ? method : "no"});
+        }
+
+        // Only cached mpv properties. Never query files, stream names or
+        // provider metadata here, even when the caller is the local UI.
+        public override Json.Object statistics () {
+            var result = new Json.Object ();
+            if (native == null || closing) return result;
+            result.set_boolean_member ("hardware_enabled", hardware_enabled);
+            if (native.renderer () != null) result.set_string_member ("renderer", native.renderer ());
+            if (!native_file_loaded) return result;
+            result.set_double_member ("buffered_seconds", double.max (0, buffered_seconds));
+            if (native.audio_codec () != null) result.set_string_member ("audio_codec", native.audio_codec ());
+            double audio_rate = native.number ("audio-bitrate");
+            if (audio_rate > 0) result.set_double_member ("audio_bitrate", audio_rate);
+            if (last_video_width <= 0 || last_video_height <= 0) return result;
+            result.set_int_member ("width", last_video_width);
+            result.set_int_member ("height", last_video_height);
+            if (native.video_codec () != null) result.set_string_member ("video_codec", native.video_codec ());
+            double video_rate = native.number ("video-bitrate");
+            if (video_rate > 0) result.set_double_member ("video_bitrate", video_rate);
+            double fps = native.number ("container-fps");
+            if (fps > 0) result.set_double_member ("fps", fps);
+            result.set_int_member ("renderer_dropped_frames", (int64) dropped_frames);
+            result.set_int_member ("decoder_dropped_frames", (int64) decoder_dropped_frames);
+            if (video_frame_reported) {
+                string active = hardware_decoder;
+                bool software = active == "no" || active == "";
+                result.set_string_member ("decoder", software ? "software" : active);
+                result.set_boolean_member ("hardware_fallback", hardware_enabled && (software || (!copy_only && active.has_suffix ("-copy"))));
+            }
+            return result;
+        }
         public override bool set_normalization (bool enabled) {
             return native != null && !closing && native.configure_normalization (enabled) >= 0;
         }

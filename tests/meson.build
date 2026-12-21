@@ -89,7 +89,7 @@ if get_option('native_app')
   native_playback_tests = executable('test-native-playback', files('test_native_playback.vala', 'normalization-faults.c', '../src/playback/mpv-native.vapi'),
     dependencies: [gio, gtk], link_with: playback_bridge, include_directories: include_directories('.', '../src'),
     link_args: ['-Wl,--wrap=mpv_create', '-Wl,--wrap=mpv_command_async', '-Wl,--wrap=mpv_command',
-      '-Wl,--wrap=mpv_wait_event', '-Wl,--wrap=mpv_set_property'])
+      '-Wl,--wrap=mpv_wait_event', '-Wl,--wrap=mpv_set_property', '-Wl,--wrap=mpv_set_option_string'])
   test('native playback wakeups and prepared audio', native_playback_tests, timeout: 20)
   native_proxy_probe = executable('native-proxy-probe', files('native_proxy_probe.vala', 'proxy-inspect.c'),
     dependencies: core_dep, c_args: app_c_args,
@@ -296,7 +296,7 @@ if get_option('native_app')
     test('community titles thumbnails categories and watchable lists', application_tests, env: ['ANTHOLOGY_UI_CHECK=community'],
       timeout: 60, suite: 'ui', is_parallel: false)
     video_rendering_tests = executable('test-video-rendering', files('test_video_rendering.vala'),
-      dependencies: core_dep, c_args: app_c_args, include_directories: include_directories('../src', '../src/storage'))
+      dependencies: ui_dep, c_args: app_c_args, include_directories: include_directories('../src', '../src/storage'))
     test('video rendering across resize fullscreen and reparenting', video_rendering_tests, timeout: 30, suite: 'ui', is_parallel: false)
     test('sidebar rapid selection keyboard and reactivation', application_tests, env: ['ANTHOLOGY_UI_CHECK=sidebar'],
       timeout: 30, suite: 'ui', is_parallel: false)

@@ -35,6 +35,22 @@ static gboolean normalization_command(const char **args, const char *operation) 
 mpv_handle *__real_mpv_create(void);
 mpv_handle *__wrap_mpv_create(void) { return player = __real_mpv_create(); }
 
+static int hook_error;
+void anthology_test_ytdl_unavailable(gboolean missing) {
+    hook_error = missing ? MPV_ERROR_OPTION_NOT_FOUND : MPV_ERROR_OPTION_ERROR;
+}
+
+int __real_mpv_set_option_string(mpv_handle *, const char *, const char *);
+int __wrap_mpv_set_option_string(mpv_handle *handle, const char *name, const char *value) {
+    if (hook_error && !strcmp(name, "ytdl")) {
+        g_assert_cmpstr(value, ==, "no");
+        int error = hook_error;
+        hook_error = 0;
+        return error;
+    }
+    return __real_mpv_set_option_string(handle, name, value);
+}
+
 int __real_mpv_command_async(mpv_handle*, uint64_t, const char**);
 int __wrap_mpv_command_async(mpv_handle *handle, uint64_t id, const char **args) {
     if (normalization_command(args, "add")) {

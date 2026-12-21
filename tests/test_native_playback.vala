@@ -1,5 +1,8 @@
 using Anthology;
 
+[CCode (cname = "anthology_test_ytdl_unavailable", cheader_filename = "normalization-faults.h")]
+private extern void ytdl_unavailable (bool missing);
+
 [CCode (cname = "anthology_test_normalization_reset", cheader_filename = "normalization-faults.h")]
 private extern void normalization_reset ();
 [CCode (cname = "anthology_test_normalization_hold_enable", cheader_filename = "normalization-faults.h")]
@@ -281,6 +284,16 @@ private async void normalization_deferred_recovery () throws Error {
 int main (string[] args) {
     Test.init (ref args);
     Intl.setlocale (LocaleCategory.NUMERIC, "C");
+    Test.add_func ("/native-playback/flatpak-without-lua", () => {
+        ytdl_unavailable (true);
+        var player = new NativePlayer ("null");
+        assert (player != null && player.hwdec () == "vaapi-copy,nvdec-copy");
+        player.shutdown ();
+        // An existing hook that fails to turn off must still fail closed.
+        ytdl_unavailable (false);
+        var rejected = new NativePlayer ("null");
+        assert (rejected == null);
+    });
     Test.add_func ("/native-playback/cancel-next", () => { run_case (true); });
     Test.add_func ("/native-playback/prepared-audio", () => { run_case (false); });
     Test.add_func ("/native-playback/replace-before-poll", () => {

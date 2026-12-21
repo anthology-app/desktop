@@ -92,9 +92,41 @@ private async void exercise () throws Error {
     yield delay (); // GTK must render the submitted mpv frame.
     assert_video_visible (window, paintable, "initial playback");
     assert (first_frames == 1);
+    var stats = backend.statistics ();
+    assert (!stats.get_boolean_member ("hardware_enabled"));
+    assert (!stats.get_boolean_member ("hardware_fallback"));
+    assert (stats.get_string_member ("decoder") == "software");
+    assert (stats.get_string_member ("renderer").has_prefix ("OpenGL"));
+    assert (stats.get_int_member ("width") == 64 && stats.get_int_member ("height") == 36);
+    assert (stats.get_double_member ("fps") == 25);
+    assert (stats.has_member ("video_codec") && !stats.has_member ("audio_codec"));
+    assert (stats.has_member ("renderer_dropped_frames") && stats.has_member ("decoder_dropped_frames"));
+
+    // Raw YUV cannot be hardware-decoded. Both lists must settle on
+    // software without a media reload or a seek back to the start.
+    backend.seek (4);
+    yield delay (250);
+    backend.hardware_decoding (true);
+    yield delay (250);
+    foreach (bool compatibility in new bool[] { false, true }) {
+        backend.copy_only = compatibility;
+        yield delay (250);
+        stats = backend.statistics ();
+        assert (stats.get_boolean_member ("hardware_enabled") && stats.get_boolean_member ("hardware_fallback"));
+        assert (stats.get_string_member ("decoder") == "software");
+        assert (backend.position >= 4 && !failed && first_frames == 1);
+    }
+    backend.copy_only = false;
     var context = backend.view.get_context ();
     foreach (var scheme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
         Adw.StyleManager.get_default ().color_scheme = scheme;
+        var dialog = new PlaybackStatistics (backend);
+        dialog.present (window);
+        yield delay (300);
+        assert (dialog.get_mapped () && dialog.child_focus (Gtk.DirectionType.TAB_FORWARD));
+        dialog.force_close ();
+        yield delay (300);
+        assert (!dialog.get_mapped ());
         // Resizing across the breakpoint reparents the video via the split.
         double position = backend.position;
         window.set_default_size (480, 360); yield delay (300);
@@ -141,6 +173,7 @@ private async void exercise () throws Error {
     split.content = null;
     assert (!backend.view.get_realized ());
     yield backend.close ();
+    assert (backend.statistics ().get_size () == 0);
     window.destroy ();
     FileUtils.unlink (path); DirUtils.remove (directory);
 }

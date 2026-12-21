@@ -83,6 +83,7 @@ private class Measurement : Object {
 private class PlaybackMeasurement : Gtk.Application {
     private string media;
     private uint16 loopback_port;
+    private bool compare;
     private Cancellable cancel = new Cancellable ();
     private Gtk.ApplicationWindow? window;
     private MpvBackend? backend;
@@ -92,9 +93,10 @@ private class PlaybackMeasurement : Gtk.Application {
     private uint terminate;
     public int result = 1;
 
-    public PlaybackMeasurement (string media, uint16 loopback_port) {
+    public PlaybackMeasurement (string media, uint16 loopback_port, bool compare) {
         Object (application_id: "com.vysp3r.Anthology.PlaybackMeasurement", flags: ApplicationFlags.NON_UNIQUE);
         this.media = media;
+        this.compare = compare;
         this.loopback_port = loopback_port;
     }
 
@@ -112,8 +114,8 @@ private class PlaybackMeasurement : Gtk.Application {
         });
     }
 
-    private async Measurement measure (bool hardware) throws Error {
-        var measurement = new Measurement (hardware ? "auto" : "software");
+    private async Measurement measure (string mode) throws Error {
+        var measurement = new Measurement (mode);
         bool failed = false;
         bool seek_restarted = false;
         int64 seek_started = 0;
@@ -141,7 +143,11 @@ private class PlaybackMeasurement : Gtk.Application {
         });
         ulong failure = backend.failed.connect (() => { failed = true; });
         try {
-            backend.hardware_decoding (hardware);
+            if (mode == "software") backend.hardware_decoding (false);
+            else {
+                backend.copy_only = mode == "copy";
+                backend.hardware_decoding (true);
+            }
             if (loopback_port == 0) backend.load_cached (File.new_for_path (media).get_uri ());
             else backend.load_loopback_fixture (loopback_port);
             while (!measurement.ended && !failed && get_monotonic_time () - started < 120000000) {
@@ -187,15 +193,30 @@ private class PlaybackMeasurement : Gtk.Application {
             if (!ready) throw new IOError.FAILED ("The GTK video surface could not be initialized");
             // Same visible GL surface and media, played at normal speed. CPU time
             // includes all GTK and libmpv threads in this process.
-            var software = yield measure (false);
-            yield wait_ms (250);
-            var automatic = yield measure (true);
-            var results = new Json.Array (); results.add_object_element (software.json ()); results.add_object_element (automatic.json ());
+            var results = new Json.Array ();
+            string[] modes = { "software", "copy", "auto" };
+            if (compare) {
+                // One discarded warm-up per mode, then rotate the first mode
+                // so each one occupies every order position exactly once.
+                for (int round = -1; round < 3; round++) {
+                    for (int i = 0; i < modes.length; i++) {
+                        var sample = yield measure (modes[(i + int.max (round, 0)) % modes.length]);
+                        if (round >= 0) results.add_object_element (sample.json ());
+                        yield wait_ms (250);
+                    }
+                }
+            } else {
+                var software = yield measure ("software");
+                yield wait_ms (250);
+                var automatic = yield measure ("auto");
+                results.add_object_element (software.json ());
+                results.add_object_element (automatic.json ());
+            }
             var report = new Json.Object ();
             report.set_int_member ("version", 2);
             report.set_string_member ("benchmark", "local-video-decoding");
             report.set_string_member ("transport", loopback_port == 0 ? "file" : "controlled-loopback-http");
-            report.set_string_member ("order", "software-then-auto");
+            report.set_string_member ("order", compare ? "rotating-after-warmup" : "software-then-auto");
             report.set_string_member ("audio_output", "null");
             report.set_int_member ("viewport_width", backend.view.get_width ());
             report.set_int_member ("viewport_height", backend.view.get_height ());
@@ -211,16 +232,16 @@ private class PlaybackMeasurement : Gtk.Application {
 
 int main (string[] args) {
     uint64 port = 0;
-    bool local = args.length == 3 && args[1] == "--media" && !args[2].contains ("://") && FileUtils.test (args[2], FileTest.IS_REGULAR);
+    bool local = args.length == 3 && (args[1] == "--media" || args[1] == "--compare") && !args[2].contains ("://") && FileUtils.test (args[2], FileTest.IS_REGULAR);
     bool loopback = args.length == 3 && args[1] == "--loopback-port" &&
         uint64.try_parse (args[2], out port) && port > 0 && port <= uint16.MAX;
     if (!local && !loopback) {
-        stderr.printf ("Usage: measure-playback --media LOCAL_VIDEO\nUse a short local video (under 60 seconds). This optional benchmark never contacts providers.\n");
+        stderr.printf ("Usage: measure-playback (--media|--compare) LOCAL_VIDEO\nUse a short local video (under 60 seconds). This optional benchmark never contacts providers.\n");
         return 2;
     }
     if (loopback) NetworkProxy.capture_environment ();
     Intl.setlocale (LocaleCategory.ALL, "");
     Intl.setlocale (LocaleCategory.NUMERIC, "C"); Gtk.disable_setlocale ();
-    var benchmark = new PlaybackMeasurement (local ? File.new_for_path (args[2]).get_path () : "", (uint16) port);
+    var benchmark = new PlaybackMeasurement (local ? File.new_for_path (args[2]).get_path () : "", (uint16) port, args[1] == "--compare");
     benchmark.run ({args[0]}); return benchmark.result;
 }

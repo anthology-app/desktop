@@ -45,6 +45,10 @@ namespace Anthology {
         public double number (string property);
         public bool flag (string property);
         public bool has_subtitle_text ();
+        public unowned string hwdec ();
+        public unowned string? renderer ();
+        public unowned string? video_codec ();
+        public unowned string? audio_codec ();
         public unowned string decoder ();
         public void shutdown ();
     }
