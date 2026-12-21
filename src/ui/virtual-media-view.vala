@@ -687,7 +687,16 @@ namespace Anthology {
 
         internal void restore_scroll_offset (double offset) {
             cancel_restore ();
-            scroll.vadjustment.value = offset;
+            var adjustment = scroll.vadjustment;
+            double target = offset.clamp (adjustment.lower,
+                double.max (adjustment.lower, adjustment.upper - adjustment.page_size));
+            if (adjustment.value == target) return;
+            // GtkListView retains the anchor alignment from the outgoing
+            // layout. Start the absolute seek at the leading edge instead of
+            // deriving a new anchor from a row partway down the old viewport.
+            // Both operations happen before allocation, without moving focus.
+            if (model.get_n_items () > 0) view.scroll_to (0, Gtk.ListScrollFlags.NONE, null);
+            adjustment.value = target;
         }
 
         public void reset_position () {

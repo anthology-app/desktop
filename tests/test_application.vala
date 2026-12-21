@@ -4327,8 +4327,16 @@ private async void exercise_ui (Adw.Application app) throws Error {
     yield window.video.find (); yield delay ();
     var results_scroll = mapped_scroll (window.video.navigation.visible_page);
     assert (results_scroll != null && results_scroll.vadjustment.upper > results_scroll.vadjustment.page_size);
-    results_scroll.vadjustment.value = double.min (160, results_scroll.vadjustment.upper - results_scroll.vadjustment.page_size);
+    // GtkListView converts the requested value to an item anchor during
+    // allocation. Navigate from the painted position a user actually saw.
+    double requested_scroll = double.min (160, results_scroll.vadjustment.upper - results_scroll.vadjustment.page_size);
+    results_scroll.vadjustment.value = requested_scroll;
+    assert (results_scroll.vadjustment.value == requested_scroll);
+    yield paint_frame (results_scroll);
     double saved_scroll = results_scroll.vadjustment.value;
+    assert (saved_scroll > 0);
+    stdout.printf ("Search scroll before navigation: requested %.2f, painted %.2f, page %.2f, upper %.2f\n",
+        requested_scroll, saved_scroll, results_scroll.vadjustment.page_size, results_scroll.vadjustment.upper);
     var player_stack = pane.get_parent () as Gtk.Stack;
     assert (player_stack != null);
     window.show_player ();
