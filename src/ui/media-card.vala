@@ -210,58 +210,114 @@ namespace Anthology {
     // Community edits are presentation only. Fetch for visible artwork and
     // disconnect on unmap so saved metadata and offscreen cards stay untouched.
     public class CommunityPresentation : Object {
-        private weak Gtk.Widget widget;
-        private weak Gtk.Label? label;
-        private weak Artwork? artwork;
+        private WeakRef owner;
+        private WeakRef title;
+        private WeakRef image;
         private MediaItem item;
         private CommunityService service;
         private Cancellable cancel = new Cancellable ();
         private ulong handler;
         private VideoBranding? branding;
+        private SimpleAction? original;
+        private Menu? original_menu;
+        private bool revealed;
+        private uint fallback;
 
         public CommunityPresentation (Gtk.Widget widget, Gtk.Label? label, Artwork? artwork, MediaItem item, CommunityService service) {
-            this.widget = widget; this.label = label; this.artwork = artwork;
+            owner = WeakRef (widget); title = WeakRef (label); image = WeakRef (artwork);
             this.item = item; this.service = service;
             widget.map.connect (activate);
-            widget.unmap.connect (() => {
-                cancel.cancel ();
-                if (handler != 0) { service.disconnect (handler); handler = 0; }
-            });
+            widget.unmap.connect (deactivate);
             if (artwork != null) artwork.viewport_changed.connect ((visible) => {
-                if (visible) refresh (); else cancel.cancel ();
+                if (visible) refresh (); else stop_loading ();
             });
             if (widget.get_mapped ()) activate (); else refresh ();
         }
 
         private void activate () {
-            if (handler == 0) handler = service.changed.connect (refresh);
+            if (handler == 0) handler = service.branding_changed.connect (refresh);
             refresh ();
         }
 
+        private void deactivate () {
+            stop_loading ();
+            if (handler != 0) { service.disconnect (handler); handler = 0; }
+        }
+
+        private void stop_loading () {
+            cancel.cancel ();
+            if (fallback != 0) { Source.remove (fallback); fallback = 0; }
+        }
+
+        public void bind_menu (Menu menu) {
+            var widget = owner.get () as Gtk.Widget;
+            if (widget == null) return;
+            original = new SimpleAction.stateful ("original", null, new Variant.boolean (false));
+            original.activate.connect (toggle_original);
+            var actions = new SimpleActionGroup ();
+            actions.add_action (original);
+            widget.insert_action_group ("dearrow", actions);
+            original_menu = new Menu ();
+            menu.append_section (null, original_menu);
+            update_original_action ();
+        }
+
+        private void toggle_original () {
+            original.set_state (new Variant.boolean (!original.get_state ().get_boolean ()));
+            present (branding);
+        }
+
+        private void update_original_action () {
+            if (original_menu == null) return;
+            bool available = branding != null && ((service.dearrow_titles && branding.title != null && title.get () != null) ||
+                (service.dearrow_thumbnails && branding.timestamp >= 0 && image.get () != null));
+            if (available && original_menu.get_n_items () == 0)
+                original_menu.append (_("Show Original Metadata"), "dearrow.original");
+            if (!available && original_menu.get_n_items () > 0) original_menu.remove_all ();
+        }
+
         public void set_item (MediaItem item) {
-            if (this.item.id != item.id || this.item.kind != item.kind) branding = null;
+            if (this.item.id != item.id || this.item.kind != item.kind) {
+                branding = null; revealed = false;
+                if (original != null) original.set_state (new Variant.boolean (false));
+            }
             this.item = item; refresh ();
         }
 
         public void refresh () {
-            cancel.cancel (); cancel = new Cancellable ();
+            stop_loading ();
+            var widget = owner.get () as Gtk.Widget;
             if (widget == null) return;
+            var label = title.get () as Gtk.Label;
+            var artwork = image.get () as Artwork;
             if (item.kind != "video" || item.live || item.unavailable ||
                 !((label != null && service.dearrow_titles) || (artwork != null && service.dearrow_thumbnails))) {
                 branding = null; present (null); return;
             }
-            if (branding == null) branding = service.cached_branding (item.id);
-            if (branding != null) { present (branding); return; }
-            present (null);
-            // Keep the label's layout space while the first title is pending.
-            // A resolved presentation survives scrolling, remapping and
-            // unrelated community preference changes for this item.
-            if (label != null && service.dearrow_titles) label.opacity = 0;
+            // A resolved replacement survives remapping. Expired misses can
+            // retry on the next visit without hiding a visible provider title.
+            if (branding == null || (branding.title == null && branding.timestamp < 0))
+                branding = service.cached_branding (item.id);
+            present (branding);
+            if (branding != null) return;
+            if (label != null && service.dearrow_titles && !revealed) label.opacity = 0;
             if (!widget.get_mapped () || (artwork != null && !artwork.viewport_visible)) return;
+            if (label != null && label.opacity == 0) {
+                fallback = Timeout.add (400, () => {
+                    fallback = 0; revealed = true;
+                    present (null);
+                    return Source.REMOVE;
+                });
+            }
+            cancel = new Cancellable ();
             load.begin (cancel);
         }
 
         private void present (VideoBranding? result) {
+            update_original_action ();
+            if (original != null && original.get_state ().get_boolean ()) result = null;
+            var label = title.get () as Gtk.Label;
+            var artwork = image.get () as Artwork;
             bool replaced = service.dearrow_titles && result != null && result.title != null;
             if (label != null) {
                 label.label = replaced ? result.title : item.title;
@@ -272,15 +328,15 @@ namespace Anthology {
         }
 
         private async void load (Cancellable token) {
-            try {
-                var result = yield service.branding (item.id, token);
-                if (token.is_cancelled () || widget == null || !widget.get_mapped ()) return;
-                branding = result; present (result);
-            } catch (Error ignored) {
-                if (!token.is_cancelled () && widget != null && widget.get_mapped ()) {
-                    branding = new VideoBranding (); present (branding);
-                }
-            }
+            VideoBranding? result = null;
+            try { result = yield service.branding (item.id, token); }
+            catch (Error ignored) {}
+            if (token.is_cancelled ()) return;
+            if (fallback != 0) { Source.remove (fallback); fallback = 0; }
+            var widget = owner.get () as Gtk.Widget;
+            if (widget == null || !widget.get_mapped ()) return;
+            revealed = true;
+            branding = result; present (result);
         }
     }
 
@@ -640,7 +696,9 @@ namespace Anthology {
 
         public void bind_community (CommunityService? service) {
             if (service == null || item.kind != "video" || get_data<CommunityPresentation> ("community-presentation") != null) return;
-            set_data<CommunityPresentation> ("community-presentation", new CommunityPresentation (this, title_label, artwork, item, service));
+            var presentation = new CommunityPresentation (this, title_label, artwork, item, service);
+            presentation.bind_menu (menu);
+            set_data<CommunityPresentation> ("community-presentation", presentation);
         }
 
         private void activate_background (int presses, double x, double y) {

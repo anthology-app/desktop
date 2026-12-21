@@ -178,7 +178,9 @@ namespace Anthology {
         private Gtk.Button retry;
         private VirtualRelatedView related;
         private MediaLikeButton? like;
-        private Gtk.Button dislikes;
+        private Gtk.MenuButton dislikes;
+        private Gtk.Label estimate;
+        private Gtk.ProgressBar ratio;
         private Gtk.Label dislike_label;
         private ulong community_handler;
         private ulong playback_handler;
@@ -229,7 +231,7 @@ namespace Anthology {
             highlight.halign = Gtk.Align.START;
             highlight.visible = false; append (highlight);
             highlight.clicked.connect (() => {
-                if (playback != null && highlight.visible) playback.seek (playback.highlight_position);
+                if (playback != null && highlight.visible) playback.jump_highlight ();
             });
             notify["playback"].connect (() => {
                 if (highlight_source != null && highlight_handler != 0) highlight_source.disconnect (highlight_handler);
@@ -257,13 +259,19 @@ namespace Anthology {
             append (description_box);
             timeline = new WatchTimeline (new PublicMedia (provider)); append (timeline);
             comments = new WatchComments (provider); append (comments);
-            dislikes = new Gtk.Button ();
+            dislikes = new Gtk.MenuButton ();
             dislikes.child = action_content ("thumbs-down-symbolic", _("Dislike"), out dislike_label);
-            dislikes.sensitive = false;
+            var details = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
+            details.margin_top = details.margin_bottom = details.margin_start = details.margin_end = 8;
+            estimate = new Gtk.Label (""); estimate.wrap = true; estimate.max_width_chars = 28;
+            ratio = new Gtk.ProgressBar (); ratio.show_text = true;
+            details.append (estimate); details.append (ratio);
+            var popover = new Gtk.Popover (); popover.child = details;
+            dislikes.popover = popover;
             dislikes.tooltip_text = _("Estimated dislikes from Return YouTube Dislike");
             dislikes.visible = false;
             dislikes.notify["visible"].connect (update_action_columns);
-            if (source.community != null) community_handler = source.community.changed.connect (() => { load_dislikes.begin (); });
+            if (source.community != null) community_handler = source.community.dislikes_changed.connect (() => { load_dislikes.begin (); });
             suggestions = new Gtk.Box (Gtk.Orientation.VERTICAL, 8);
             suggestions.add_css_class ("watch-suggestions");
             suggestions.valign = Gtk.Align.START;
@@ -423,6 +431,7 @@ namespace Anthology {
                 menu.append_section (null, library_actions.menu);
                 more.set_data<MediaLibraryActions> ("library-actions", library_actions);
             }
+            if (community_presentation != null) community_presentation.bind_menu (menu);
             more.menu_model = menu; more.halign = Gtk.Align.END;
             actions.insert (more, -1);
             ContextMenu.bind (this, more);
@@ -508,6 +517,19 @@ namespace Anthology {
             } catch (Error ignored) { return Markup.escape_text (text.substring (0, limit)); }
         }
 
+        private void show_estimate (string caption, string description, double fraction = -1) {
+            dislike_label.label = caption;
+            estimate.label = description + "\n" + _("Source: Return YouTube Dislike");
+            dislikes.update_property (Gtk.AccessibleProperty.LABEL, description, -1);
+            ratio.visible = fraction >= 0;
+            if (ratio.visible) {
+                ratio.fraction = fraction;
+                ratio.text = _("%.1f%% likes").printf (fraction * 100);
+                ratio.update_property (Gtk.AccessibleProperty.LABEL, ratio.text, -1);
+            }
+            dislikes.visible = true;
+        }
+
         private async void load_dislikes () {
             uint64 request = ++dislike_generation;
             dislikes.visible = false;
@@ -515,18 +537,20 @@ namespace Anthology {
             if (closing || current == null || source.section != "video" || source.community == null || !source.community.dislikes) return;
             var item = current;
             uint64 serial = generation;
+            show_estimate ("…", _("Loading dislike estimate…"));
             requests++;
             try {
                 var counts = yield source.community.vote_counts (item.id, cancel);
                 if (!closing && serial == generation && request == dislike_generation && source.community.dislikes) {
-                    dislike_label.label = _("Dislike · %s").printf (counts.dislikes.to_string ());
+                    string count = counts.dislikes.to_string ();
+                    double total = (double) counts.likes + counts.dislikes;
+                    double fraction = counts.likes >= 0 && total > 0 ? counts.likes / total : -1;
+                    show_estimate (_("≈ %s").printf (count), _("Estimated dislikes: %s").printf (count), fraction);
                     if (like != null && counts.likes >= 0) like.set_count (counts.likes);
-                    dislikes.visible = true;
                 }
             } catch (Error ignored) {
-                if (!closing && serial == generation && request == dislike_generation && source.community.dislikes) {
-                    dislike_label.label = _("Dislike · %s").printf (_("Unavailable")); dislikes.visible = true;
-                }
+                if (!closing && serial == generation && request == dislike_generation && source.community.dislikes)
+                    show_estimate (_("Unavailable"), _("Dislike estimate unavailable"));
             } finally { requests--; }
         }
 
