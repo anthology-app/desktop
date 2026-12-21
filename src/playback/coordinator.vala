@@ -95,6 +95,9 @@ namespace Anthology {
         private int64 progress_time;
         private int progress_ticks;
         private int recovery_attempts;
+        private string? decoder_entry;
+        private DecoderFallback decoder_limit;
+        private string frame_decoder = "no";
         private int handoff_writes;
         public CommunityService community { get; private set; }
         private Cancellable sponsor_cancel = new Cancellable ();
@@ -256,6 +259,7 @@ namespace Anthology {
             });
             backend.first_video_frame.connect (() => {
                 if (closing || !loaded || load_selection != selection_generation || startup_frame_seen) return;
+                frame_decoder = backend.hardware_decoder;
                 trace_startup ("first-video-frame");
                 startup_frame_seen = true;
                 if (startup_ready) startup_started = 0;
@@ -345,6 +349,20 @@ namespace Anthology {
             }
         }
 
+        // mpv normally recovers within the stream. If output fails after a
+        // hardware frame, reopen this occurrence at most once per lower tier.
+        // hwdec-current can already be unavailable when END_FILE arrives.
+        private bool lower_decoder () {
+            if (!hardware_acceleration || !loaded || mode != "video" ||
+                decoder_entry != video.current || decoder_limit == DecoderFallback.SOFTWARE) return false;
+            string method = backend.hardware_decoder;
+            if (method == "no") method = frame_decoder;
+            if (method == "no" || method == "") return false;
+            decoder_limit = method.has_suffix ("-copy") || decoder_limit == DecoderFallback.COPY ?
+                DecoderFallback.SOFTWARE : DecoderFallback.COPY;
+            return true;
+        }
+
         private void handle_failure (PlaybackFailure reason) {
             if (closing || load_selection != selection_generation || (!loaded && !opening)) return;
             if (busy) { pending_failure = reason; return; }
@@ -364,9 +382,11 @@ namespace Anthology {
             if (bad_local_source && (active_cache_uri != null || active_preload != null))
                 rejected_cache_item = current_item?.id;
             bool selected_download = current_download_job () != null;
-            bool retryable = !selected_download && (bad_local_source || reason in new PlaybackFailure[] {
+            bool decoder_retry = reason == PlaybackFailure.VIDEO_OUTPUT && !suspended &&
+                recovery_attempts < 3 && lower_decoder ();
+            bool retryable = decoder_retry || (!selected_download && (bad_local_source || reason in new PlaybackFailure[] {
                 PlaybackFailure.NETWORK, PlaybackFailure.EXPIRED_STREAM, PlaybackFailure.NORMALIZATION
-            });
+            }));
             if (!suspended && recovery_attempts > 0 && recovery_attempts < 3 &&
                 (reason == PlaybackFailure.NETWORK || reason == PlaybackFailure.EXPIRED_STREAM)) step_down_quality ();
             loaded = opening = false;
@@ -631,6 +651,13 @@ namespace Anthology {
 
         private bool starting_at_position;
         private void begin_native_open (bool handoff = false) {
+            string? entry = queue (mode).current;
+            if (entry != decoder_entry) {
+                decoder_entry = entry;
+                decoder_limit = DecoderFallback.NONE;
+            }
+            frame_decoder = "no";
+            backend.decoder_fallback (decoder_limit);
             starting_at_position = !handoff && backend.prepare_start (resume);
             load_selection = selection_generation;
             playback_has_restart = false;
@@ -2117,6 +2144,11 @@ namespace Anthology {
         public async void configure_hardware (bool enabled) throws Error {
             yield library.run ((r) => { r.state.set_setting ("hardware_decoding", enabled ? "true" : "false"); }, cancel);
             hardware_acceleration = enabled; backend.hardware_decoding (enabled);
+            if (!enabled) {
+                decoder_limit = DecoderFallback.NONE;
+                backend.decoder_fallback (decoder_limit);
+            }
+            changed ();
         }
 
         public async void configure_music_normalization (bool enabled) throws Error {

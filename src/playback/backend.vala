@@ -1,4 +1,6 @@
 namespace Anthology {
+    public enum DecoderFallback { NONE, COPY, SOFTWARE }
+
     public abstract class PlaybackBackend : Object {
         public signal void ready ();
         public signal void loaded ();
@@ -22,6 +24,8 @@ namespace Anthology {
         public virtual PlaybackFailure failure () { return PlaybackFailure.UNKNOWN; }
         public virtual Json.Object statistics () { return new Json.Object (); }
         public virtual void hardware_decoding (bool enabled) {}
+        public virtual string hardware_decoder { owned get { return "no"; } }
+        public virtual void decoder_fallback (DecoderFallback fallback) {}
         public virtual bool set_normalization (bool enabled) { return !enabled; }
         public virtual bool uses_native_network { get { return false; } }
         public virtual async void prepare_network (Json.Object? resolution, Cancellable? cancel = null) throws Error {}
@@ -67,6 +71,7 @@ namespace Anthology {
         private bool video_frame_reported;
         private bool hardware_enabled = true;
         private bool prefer_copy;
+        private DecoderFallback fallback;
         internal bool copy_only {
             get { return prefer_copy; }
             set {
@@ -112,7 +117,7 @@ namespace Anthology {
         public override int video_pixel_height { get { return native_file_loaded ? last_video_height : 0; } }
         public override bool network_metered { get { return network_monitor.network_metered; } }
         public bool has_subtitle_text { get { return native != null && native.has_subtitle_text (); } }
-        public string hardware_decoder { owned get { return native == null ? "no" : native.decoder (); } }
+        public override string hardware_decoder { owned get { return native == null ? "no" : native.decoder (); } }
         public double dropped_frames { get { return native == null ? 0 : native.number ("frame-drop-count"); } }
         public double decoder_dropped_frames { get { return native == null ? 0 : native.number ("decoder-frame-drop-count"); } }
         public override bool buffering { get { return native != null && native.flag ("paused-for-cache"); } }
@@ -216,9 +221,16 @@ namespace Anthology {
             apply_decoder ();
         }
 
+        public override void decoder_fallback (DecoderFallback fallback) {
+            if (this.fallback == fallback) return;
+            this.fallback = fallback;
+            apply_decoder ();
+        }
+
         private void apply_decoder () {
             if (closing || native == null) return;
-            string method = copy_only ? "vaapi-copy,nvdec-copy" : native.hwdec ();
+            string method = fallback == DecoderFallback.SOFTWARE ? "no" :
+                (copy_only || fallback == DecoderFallback.COPY) ? "vaapi-copy,nvdec-copy" : native.hwdec ();
             command ({"set", "hwdec", hardware_enabled ? method : "no"});
         }
 

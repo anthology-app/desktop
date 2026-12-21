@@ -715,6 +715,43 @@ private async void exercise_checkpoint_after_queue_clear () throws Error {
     }
 }
 
+private class DecoderPlayer : FakePlayer {
+    public DecoderFallback tier;
+    public override void decoder_fallback (DecoderFallback fallback) { tier = fallback; }
+    public override string hardware_decoder { owned get {
+        return tier == DecoderFallback.NONE ? "vaapi" : tier == DecoderFallback.COPY ? "vaapi-copy" : "no";
+    } }
+}
+
+private async void decoder_recovery () throws Error {
+    var dir = DirUtils.make_tmp ("anthology-decoder-XXXXXX");
+    var path = Path.build_filename (dir, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new DecoderPlayer ();
+    var c = new PlaybackCoordinator (library, new FakeProvider (), player);
+    yield c.restore ();
+    var item = new MediaItem ("aaaaaaaaaaa", "video", "Video");
+    yield c.add (item, "video", true);
+    c.seek (37); c.pause ();
+    player.failure_reason = PlaybackFailure.VIDEO_OUTPUT;
+    foreach (var tier in new DecoderFallback[] {DecoderFallback.COPY, DecoderFallback.SOFTWARE}) {
+        player.failed ();
+        for (int i = 0; i < 300 && !c.loaded; i++) {
+            Timeout.add (10, () => { decoder_recovery.callback (); return Source.REMOVE; }); yield;
+        }
+        assert (c.loaded && player.tier == tier && player.position == 37 && player.paused);
+    }
+    player.failed ();
+    assert (!c.loaded && !c.recovering && player.loads == 3 && c.hardware_acceleration);
+    yield c.add (item, "video", true);
+    assert (player.tier == DecoderFallback.NONE && c.loaded);
+    yield c.configure_hardware (false);
+    player.failed ();
+    assert (!c.loaded && !c.recovering && player.loads == 4);
+    yield c.close (); yield library.close ();
+    FileUtils.unlink (path); DirUtils.remove (dir);
+}
+
 private class SegmentPlayer : FakePlayer {
     public bool stalled;
     public override bool buffering { get { return stalled; } }
@@ -805,6 +842,14 @@ private async void sponsor_switch () throws Error {
 
 int main (string[] args) {
     Test.init (ref args);
+    Test.add_func ("/playback/decoder-recovery", () => {
+        var loop = new MainLoop ();
+        decoder_recovery.begin ((obj, res) => {
+            try { decoder_recovery.end (res); } catch (Error e) { error ("%s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
     Test.add_func ("/playback/sponsor-switch", () => {
         var loop = new MainLoop ();
         sponsor_switch.begin ((obj, res) => {

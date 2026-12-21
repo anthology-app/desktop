@@ -127,6 +127,10 @@ private async void exercise () throws Error {
         dialog.force_close ();
         yield delay (300);
         assert (!dialog.get_mapped ());
+        var closed = WeakRef (dialog);
+        dialog = null;
+        yield delay (100);
+        assert (closed.get () == null);
         // Resizing across the breakpoint reparents the video via the split.
         double position = backend.position;
         window.set_default_size (480, 360); yield delay (300);

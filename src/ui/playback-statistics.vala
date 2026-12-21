@@ -33,7 +33,7 @@ namespace Anthology {
             compatibility.subtitle = _("Try this for graphics issues. Applies until Anthology closes.");
             compatibility.active = backend is MpvBackend && ((MpvBackend) backend).copy_only;
             compatibility.notify["active"].connect (() => {
-                if (backend is MpvBackend) ((MpvBackend) backend).copy_only = compatibility.active;
+                if (this.backend is MpvBackend) ((MpvBackend) this.backend).copy_only = compatibility.active;
             });
             group.add (compatibility);
             scroll.child = group;
