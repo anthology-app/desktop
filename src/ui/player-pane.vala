@@ -426,8 +426,8 @@ namespace Anthology {
         public void refresh () {
             updating = true;
             if (seek_entry != null && (seek_mode != coordinator.mode || coordinator.queue (seek_mode).current != seek_entry ||
-                !coordinator.loaded || !coordinator.backend.seekable || coordinator.busy)) cancel_seek ();
-            play.sensitive = !coordinator.busy || coordinator.preparing_switch;
+                !coordinator.can_seek)) cancel_seek ();
+            play.sensitive = !coordinator.busy || coordinator.preparing_switch || coordinator.decoder_recovering;
             if (shuffle != null) {
                 var q = coordinator.queue (coordinator.mode);
                 shuffle.active = q.shuffle; shuffle.sensitive = repeat.sensitive = !coordinator.busy;
@@ -436,11 +436,11 @@ namespace Anthology {
                 repeat.update_property (Gtk.AccessibleProperty.LABEL, repeat.tooltip_text, -1);
                 if (q.repeat_mode == "off") repeat.remove_css_class ("accent"); else repeat.add_css_class ("accent");
             }
-            bool playing = coordinator.loaded && !coordinator.backend.paused;
+            bool playing = !coordinator.transport_paused;
             string icon = playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic";
             if (play.icon_name != icon) play.icon_name = icon;
             play.update_property (Gtk.AccessibleProperty.LABEL, playing ? _("Pause") : _("Play"), -1);
-            timeline.sensitive = coordinator.loaded && coordinator.backend.seekable && !coordinator.busy;
+            timeline.sensitive = coordinator.can_seek;
             if (volume != null) volume.value = coordinator.backend.volume;
             updating = false;
             refresh_position ();
@@ -448,8 +448,8 @@ namespace Anthology {
 
         internal void refresh_position () {
             updating = true;
-            double duration = coordinator.loaded ? coordinator.backend.duration : 0;
-            double position = coordinator.loaded ? coordinator.backend.position : 0;
+            double duration = coordinator.transport_duration;
+            double position = coordinator.transport_position;
             double buffered = coordinator.loaded ? coordinator.backend.buffered_seconds : 0;
             if (!duration.is_finite ()) duration = 0;
             if (!position.is_finite ()) position = 0;
@@ -1063,8 +1063,8 @@ namespace Anthology {
         }
 
         private void seek_relative (int seconds) {
-            if (!coordinator.loaded || coordinator.busy || !coordinator.backend.seekable) return;
-            double position = coordinator.backend.position;
+            if (!coordinator.can_seek) return;
+            double position = coordinator.transport_position;
             if (!position.is_finite ()) return;
             int64 now = get_monotonic_time ();
             double origin = position;
@@ -1076,7 +1076,7 @@ namespace Anthology {
                 origin = relative_origin;
             }
             double target = double.max (0, start + seconds);
-            if (coordinator.backend.duration > 0) target = double.min (target, coordinator.backend.duration);
+            if (coordinator.transport_duration > 0) target = double.min (target, coordinator.transport_duration);
             coordinator.seek (target);
             relative_origin = origin; relative_target = target; relative_at = now;
             video_controls.refresh ();

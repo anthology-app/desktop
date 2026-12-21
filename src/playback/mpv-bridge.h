@@ -23,7 +23,7 @@ AnthologyPlayer *anthology_player_sample_new(void);
 void anthology_player_free(AnthologyPlayer *player);
 int anthology_player_realize(AnthologyPlayer *player, GtkGLArea *area);
 void anthology_player_release_renderer(AnthologyPlayer *player, GdkGLContext *context);
-gboolean anthology_player_render(AnthologyPlayer *player, GtkGLArea *area);
+gboolean anthology_player_render(AnthologyPlayer *player, int width, int height);
 gboolean anthology_player_needs_render(AnthologyPlayer *player);
 int anthology_player_command(AnthologyPlayer *player, const char **args);
 int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers, double start, gboolean recording);

@@ -971,7 +971,7 @@ namespace Anthology {
             update_queue_visibility ();
         }
         private void play_pause () {
-            if (coordinator.loaded) coordinator.pause ();
+            if (coordinator.loaded || coordinator.decoder_recovering) coordinator.pause ();
             else {
                 string target = coordinator.current_item == null ? section : coordinator.mode;
                 coordinator.play_queue.begin (target);

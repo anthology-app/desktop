@@ -715,10 +715,30 @@ private async void exercise_checkpoint_after_queue_clear () throws Error {
     }
 }
 
+private class CaptionProvider : FakeProvider {
+    public override async Json.Object request (string mode, string operation, string value, Cancellable? cancel = null) throws Error {
+        var result = yield base.request (mode, operation, value, cancel);
+        if (operation == "resolve_video") {
+            var track = new Json.Object ();
+            track.set_string_member ("language", "fr");
+            track.set_string_member ("format", "vtt");
+            track.set_string_member ("url", "https://example.invalid/fixture.vtt");
+            track.set_boolean_member ("automatic", false);
+            result.get_array_member ("subtitles").add_object_element (track);
+        }
+        return result;
+    }
+}
+
 private class DecoderPlayer : FakePlayer {
+    public string? observed;
+    public bool captions;
+    public override void subtitle (string? url) { captions = url != null; }
+    public override void stop () { base.stop (); captions = false; }
     public DecoderFallback tier;
     public override void decoder_fallback (DecoderFallback fallback) { tier = fallback; }
     public override string hardware_decoder { owned get {
+        if (observed != null) return observed;
         return tier == DecoderFallback.NONE ? "vaapi" : tier == DecoderFallback.COPY ? "vaapi-copy" : "no";
     } }
 }
@@ -728,26 +748,65 @@ private async void decoder_recovery () throws Error {
     var path = Path.build_filename (dir, "library.sqlite3");
     var library = yield Storage.Library.open (path);
     var player = new DecoderPlayer ();
-    var c = new PlaybackCoordinator (library, new FakeProvider (), player);
+    var c = new PlaybackCoordinator (library, new CaptionProvider (), player);
+    var desktop = new MprisPlayer (c);
     yield c.restore ();
     var item = new MediaItem ("aaaaaaaaaaa", "video", "Video");
     yield c.add (item, "video", true);
-    c.seek (37); c.pause ();
+    string occurrence = c.video.current;
+    c.seek (37); c.pause (); c.subtitle (1); player.speed (1.5);
     player.failure_reason = PlaybackFailure.VIDEO_OUTPUT;
     foreach (var tier in new DecoderFallback[] {DecoderFallback.COPY, DecoderFallback.SOFTWARE}) {
         player.failed ();
+        assert (c.decoder_recovering && c.can_seek && c.transport_paused && c.transport_duration == 120);
+        if (tier == DecoderFallback.COPY) {
+            assert (desktop.can_pause && desktop.can_play && desktop.can_seek && desktop.playback_status == "Paused");
+            yield desktop.play ();
+            assert (desktop.playback_status == "Playing");
+            desktop.pause ();
+            yield desktop.seek (1000000); // While persisting the first retry.
+            assert (c.transport_position == 38 && desktop.position == 38000000);
+        } else {
+            // During backoff the player has stopped. Accept the latest intent.
+            c.seek (49);
+            yield c.configure_video_quality (720);
+            yield c.prepare_for_sleep (true);
+            yield c.prepare_for_sleep (false);
+            assert (c.loaded && c.transport_paused && c.recovery_count == 2);
+            yield c.play_pause ();
+        }
         for (int i = 0; i < 300 && !c.loaded; i++) {
             Timeout.add (10, () => { decoder_recovery.callback (); return Source.REMOVE; }); yield;
         }
-        assert (c.loaded && player.tier == tier && player.position == 37 && player.paused);
+        assert (c.loaded && player.tier == tier && c.video.current == occurrence);
+        assert (player.playback_rate == 1.5 && player.captions && c.selected_subtitle == 1);
+        if (tier == DecoderFallback.COPY)
+            assert (player.hardware_decoder == "vaapi-copy" && player.position == 38 && player.paused);
+        else
+            assert (player.hardware_decoder == "no" && player.position == 49 && !player.paused && c.video_height == 720);
     }
     player.failed ();
     assert (!c.loaded && !c.recovering && player.loads == 3 && c.hardware_acceleration);
     yield c.add (item, "video", true);
     assert (player.tier == DecoderFallback.NONE && c.loaded);
-    yield c.configure_hardware (false);
+    // mpv may already have fallen back in-stream. The first hardware
+    // frame must not override a subsequent positive software observation.
+    player.first_video_frame ();
+    player.observed = "no";
     player.failed ();
     assert (!c.loaded && !c.recovering && player.loads == 4);
+    player.observed = "nvdec-copy";
+    yield c.add (item, "video", true);
+    player.failed ();
+    for (int i = 0; i < 300 && !c.loaded; i++) {
+        Timeout.add (10, () => { decoder_recovery.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (c.loaded && player.tier == DecoderFallback.SOFTWARE);
+    player.observed = null;
+    assert (player.hardware_decoder == "no" && player.loads == 6);
+    yield c.configure_hardware (false);
+    player.failed ();
+    assert (!c.loaded && !c.recovering && player.loads == 6);
     yield c.close (); yield library.close ();
     FileUtils.unlink (path); DirUtils.remove (dir);
 }

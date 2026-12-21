@@ -24,6 +24,7 @@
 #define SEEK_REQUEST_BASE (UINT64_C(1) << 62)
 #define LOAD_REQUEST_BASE (UINT64_C(1) << 61)
 #define VIDEO_PROBE_BASE (UINT64_C(1) << 60)
+#define DECODER_PROBE_BASE (UINT64_C(1) << 59)
 
 typedef struct {
     gatomicrefcount refs;
@@ -46,6 +47,7 @@ struct AnthologyPlayer {
     GHashTable *numbers;
     uint64_t seek_generation;
     uint64_t load_generation;
+    uint64_t decoder_probe;
     gboolean replacing;
     gboolean awaiting_start;
     gboolean split_audio;
@@ -341,14 +343,11 @@ void anthology_player_release_renderer(AnthologyPlayer *player, GdkGLContext *co
     gdk_gl_context_clear_current();
 }
 
-gboolean anthology_player_render(AnthologyPlayer *player, GtkGLArea *area) {
-    if (!player->render) return FALSE;
+gboolean anthology_player_render(AnthologyPlayer *player, int width, int height) {
+    if (!player->render || width <= 0 || height <= 0) return FALSE;
     GLint framebuffer;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
-    int scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
-    mpv_opengl_fbo fbo = {.fbo = framebuffer,
-        .w = gtk_widget_get_width(GTK_WIDGET(area)) * scale,
-        .h = gtk_widget_get_height(GTK_WIDGET(area)) * scale};
+    mpv_opengl_fbo fbo = {.fbo = framebuffer, .w = width, .h = height};
     int flip = 1, block = 0;
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_OPENGL_FBO, &fbo}, {MPV_RENDER_PARAM_FLIP_Y, &flip},
@@ -393,6 +392,8 @@ static uint64_t replace_file(AnthologyPlayer *player, gboolean split_audio) {
     player->monitor_split = FALSE;
     reset_stream_probe(player);
     player->split_audio = split_audio;
+    player->decoder_probe++;
+    g_clear_pointer(&player->decoder, g_free);
     player->replacing = TRUE;
     player->awaiting_start = FALSE;
     return LOAD_REQUEST_BASE | ++player->load_generation;
@@ -800,7 +801,9 @@ int anthology_player_poll(AnthologyPlayer *player) {
             wake(player);
             return state | 2;
         }
-        if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+        gboolean decoder_reply = event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
+            event->reply_userdata == (DECODER_PROBE_BASE | player->decoder_probe) && event->error >= 0;
+        if (event->event_id == MPV_EVENT_PROPERTY_CHANGE || decoder_reply) {
             mpv_event_property *property = event->data;
             if (g_str_equal(property->name, "sub-text")) {
                 player->subtitle_text = property->format == MPV_FORMAT_STRING && property->data &&
@@ -809,6 +812,14 @@ int anthology_player_poll(AnthologyPlayer *player) {
                        g_str_equal(property->name, "video-format") || g_str_equal(property->name, "audio-codec-name")) {
                 char **slot = g_str_equal(property->name, "hwdec-current") ? &player->decoder :
                     g_str_equal(property->name, "video-format") ? &player->video_codec : &player->audio_codec;
+                // Unavailable during teardown is distinct from a positive
+                // "no" after an in-stream software fallback. Retain the last
+                // observation for this file only.
+                if (slot == &player->decoder) {
+                    if (player->replacing || property->format != MPV_FORMAT_STRING ||
+                        !property->data || !*(char **) property->data) continue;
+                    player->decoder_probe++; // A newer observation supersedes a pending reply.
+                }
                 g_free(*slot);
                 *slot = property->format == MPV_FORMAT_STRING && property->data ?
                     g_strdup(*(char **) property->data) : NULL;
@@ -875,6 +886,11 @@ int anthology_player_poll(AnthologyPlayer *player) {
         if (event->event_id == MPV_EVENT_SEEK && player->seek_pending && player->seek_accepted)
             player->seek_started = TRUE;
         if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
+            // Property notifications can be coalesced across replacement.
+            // A synchronous read here can block GTK while mpv waits to draw.
+            if (player->render)
+                mpv_get_property_async(player->handle, DECODER_PROBE_BASE | ++player->decoder_probe,
+                                       "hwdec-current", MPV_FORMAT_STRING);
             if (player->seek_pending && player->seek_started) {
                 // The observed time-pos may still be queued behind this event.
                 double value;

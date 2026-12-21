@@ -1,5 +1,8 @@
 using Anthology;
 
+[CCode (cname = "anthology_test_decoder_probed")]
+private extern bool decoder_probed ();
+
 private async void delay (uint milliseconds = 150) {
     Timeout.add (milliseconds, () => { delay.callback (); return Source.REMOVE; }); yield;
 }
@@ -15,7 +18,7 @@ private void write_video (string path) throws Error {
     output.write_all ("YUV4MPEG2 W64 H36 F25:1 Ip A1:1 C420jpeg\n".data, out written);
     uint8[] frame = new uint8[64 * 36 * 3 / 2];
     for (int i = 0; i < frame.length; i++)
-        frame[i] = i < 64 * 36 ? 150 : i < 64 * 36 * 5 / 4 ? 90 : 200;
+        frame[i] = i < 64 * 36 ? (i % 64 < 28 ? 16 : 150) : 128;
     for (int i = 0; i < 750; i++) {
         output.write_all ("FRAME\n".data, out written);
         output.write_all (frame, out written);
@@ -53,6 +56,11 @@ private async void exercise () throws Error {
     backend.loaded.connect (() => { loaded = true; });
     backend.first_video_frame.connect (() => { first_frames++; });
     backend.failed.connect (() => { failed = true; });
+    backend.view.resize.connect ((w, h) => {
+        Test.message ("GL buffer %dx%d, widget %dx%d, integer scale %d, surface scale %.2f", w, h,
+            backend.view.get_width (), backend.view.get_height (), backend.view.get_scale_factor (),
+            backend.view.get_native ().get_surface ().get_scale ());
+    });
     backend.view.realize.connect (() => { realizations++; });
     backend.view.unrealize.connect (() => { unrealizations++; });
     var split = new Adw.NavigationSplitView ();
@@ -92,6 +100,7 @@ private async void exercise () throws Error {
     yield delay (); // GTK must render the submitted mpv frame.
     assert_video_visible (window, paintable, "initial playback");
     assert (first_frames == 1);
+    assert (decoder_probed () && backend.hardware_decoder == "no");
     var stats = backend.statistics ();
     assert (!stats.get_boolean_member ("hardware_enabled"));
     assert (!stats.get_boolean_member ("hardware_fallback"));
@@ -183,7 +192,7 @@ private async void exercise () throws Error {
 }
 
 int main (string[] args) {
-    Environment.set_variable ("GTK_A11Y", "none", true);
+    Environment.set_variable ("GTK_A11Y", "none", false);
     Environment.set_variable ("GSETTINGS_BACKEND", "memory", true);
     Test.init (ref args);
     Intl.setlocale (LocaleCategory.NUMERIC, "C");

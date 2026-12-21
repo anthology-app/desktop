@@ -298,7 +298,8 @@ if get_option('native_app')
       timeout: 30, suite: 'ui', is_parallel: false)
     test('community titles thumbnails categories and watchable lists', application_tests, env: ['ANTHOLOGY_UI_CHECK=community'],
       timeout: 60, suite: 'ui', is_parallel: false)
-    video_rendering_tests = executable('test-video-rendering', files('test_video_rendering.vala'),
+    video_rendering_tests = executable('test-video-rendering', files('test_video_rendering.vala', 'decoder-probe.c'),
+      link_args: ['-Wl,--wrap=mpv_get_property_async', '-Wl,--wrap=mpv_wait_event'],
       dependencies: ui_dep, c_args: app_c_args, include_directories: include_directories('../src', '../src/storage'))
     test('video rendering across resize fullscreen and reparenting', video_rendering_tests, timeout: 30, suite: 'ui', is_parallel: false)
     test('sidebar rapid selection keyboard and reactivation', application_tests, env: ['ANTHOLOGY_UI_CHECK=sidebar'],

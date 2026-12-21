@@ -97,7 +97,6 @@ namespace Anthology {
         private int recovery_attempts;
         private string? decoder_entry;
         private DecoderFallback decoder_limit;
-        private string frame_decoder = "no";
         private int handoff_writes;
         public CommunityService community { get; private set; }
         private Cancellable sponsor_cancel = new Cancellable ();
@@ -188,6 +187,9 @@ namespace Anthology {
         private bool desired_paused;
         private bool suspended;
         private bool wake_playback;
+        private bool wake_retry;
+        private bool resolving_retry;
+        private double retry_duration;
         private bool awaiting_network;
         private bool stopped_explicitly;
         private bool play_recorded;
@@ -259,7 +261,6 @@ namespace Anthology {
             });
             backend.first_video_frame.connect (() => {
                 if (closing || !loaded || load_selection != selection_generation || startup_frame_seen) return;
-                frame_decoder = backend.hardware_decoder;
                 trace_startup ("first-video-frame");
                 startup_frame_seen = true;
                 if (startup_ready) startup_started = 0;
@@ -356,7 +357,6 @@ namespace Anthology {
             if (!hardware_acceleration || !loaded || mode != "video" ||
                 decoder_entry != video.current || decoder_limit == DecoderFallback.SOFTWARE) return false;
             string method = backend.hardware_decoder;
-            if (method == "no") method = frame_decoder;
             if (method == "no" || method == "") return false;
             decoder_limit = method.has_suffix ("-copy") || decoder_limit == DecoderFallback.COPY ?
                 DecoderFallback.SOFTWARE : DecoderFallback.COPY;
@@ -370,6 +370,7 @@ namespace Anthology {
                 reason.to_string (), backend.buffered_seconds);
             if (loaded) {
                 last_position = playback_position ();
+                retry_duration = backend.seekable ? backend.duration : 0;
                 desired_paused = backend.paused;
             }
             bool bad_local_source = (local_playback || active_cache_uri != null ||
@@ -459,12 +460,13 @@ namespace Anthology {
         }
 
         private void apply_resume () {
-            if (!loaded || resume <= 0) return;
+            if (!loaded || (resume <= 0 && !pending_resume_seek)) return;
             if (starting_at_position) {
                 resume = 0;
                 return;
             }
             if (!backend.seekable) return;
+            pending_resume_seek = false;
             double target = resume; resume = 0;
             backend.seek (target); seeked (target);
         }
@@ -567,7 +569,6 @@ namespace Anthology {
             uint delay = recovery_attempts == 0 ? 0 : recovery_attempts == 1 ? 1000 : 3000;
             recovery_attempts++;
             status_text = lowering_from >= 0 ? _("Trying a lower video quality…") : _("Playback interrupted. Reconnecting…");
-            changed ();
             if (delay == 0 && !busy) { retry.begin (true); return; }
             recovery_timer = Timeout.add (uint.max (10, delay), () => {
                 if (busy && !closing && !suspended) return Source.CONTINUE;
@@ -575,6 +576,7 @@ namespace Anthology {
                 if (!busy && !closing && !suspended) retry.begin (true);
                 return Source.REMOVE;
             });
+            changed ();
         }
 
         private void clear_handoff () {
@@ -650,14 +652,15 @@ namespace Anthology {
         public PlaybackQueue queue (string section) { return section == "music" ? music : video; }
 
         private bool starting_at_position;
+        private bool pending_resume_seek;
         private void begin_native_open (bool handoff = false) {
             string? entry = queue (mode).current;
             if (entry != decoder_entry) {
                 decoder_entry = entry;
                 decoder_limit = DecoderFallback.NONE;
             }
-            frame_decoder = "no";
             backend.decoder_fallback (decoder_limit);
+            pending_resume_seek = false;
             starting_at_position = !handoff && backend.prepare_start (resume);
             load_selection = selection_generation;
             playback_has_restart = false;
@@ -1841,7 +1844,7 @@ namespace Anthology {
             }
             int previous_height = lowering_from;
             lowering_from = -1;
-            busy = true; changed ();
+            busy = true;
             desired_paused = paused ?? (loaded ? backend.paused : desired_paused);
             if (loaded) last_position = playback_position ();
             resume = last_position;
@@ -1851,6 +1854,8 @@ namespace Anthology {
             pending_end = false; pending_failure = null;
             backend.stop ();
             queue (mode).seconds = resume;
+            resolving_retry = automatic;
+            changed ();
             try {
                 yield persist (mode);
                 if (serial != selection_generation) throw new IOError.CANCELLED ("Selection superseded");
@@ -1866,6 +1871,7 @@ namespace Anthology {
                 }
             }
             catch (Error e) { report (e); }
+            resolving_retry = false;
             busy = false; changed ();
         }
 
@@ -2393,8 +2399,29 @@ namespace Anthology {
 
         public void show_helper_diagnostics () { helper_diagnostics_requested (); }
 
-        public void pause () { set_paused (!backend.paused); }
+        // A stopped mpv instance no longer reflects transport intent. Only
+        // redirect commands while retrying the same occurrence.
+        private bool retrying_current () {
+            return !closing && !suspended && !loaded && !preparing_switch &&
+                recovery_attempts > 0 && load_selection == selection_generation &&
+                current_item != null && (recovery_timer != 0 || resolving_retry || opening);
+        }
+
+        public bool decoder_recovering { get {
+            return decoder_limit != DecoderFallback.NONE && retrying_current () && decoder_entry == video.current;
+        } }
+        public bool transport_paused { get { return loaded ? backend.paused : !decoder_recovering || desired_paused; } }
+        public double transport_duration { get { return loaded ? backend.duration : decoder_recovering ? retry_duration : 0; } }
+        public double transport_position { get { return loaded ? backend.position : decoder_recovering ? last_position : 0; } }
+        public bool can_seek { get { return !closing && (loaded ? !busy && backend.seekable : decoder_recovering && retry_duration > 0 && !current_item.live); } }
+
+        public void pause () { set_paused (!(retrying_current () ? desired_paused : backend.paused)); }
         public void set_paused (bool value) {
+            if (retrying_current ()) {
+                desired_paused = value;
+                changed ();
+                return;
+            }
             if (closing || suspended || !loaded) return;
             if (busy) {
                 if (!value || !preparing_switch) return;
@@ -2409,11 +2436,20 @@ namespace Anthology {
             });
         }
         public void seek (double seconds) {
-            if (!loaded || busy || closing || !backend.seekable || !seconds.is_finite ()) return;
+            if (!can_seek || !seconds.is_finite ()) return;
             clear_sponsor_action ();
             // An explicit seek into a skipped range means the viewer wants to watch it.
-            double end = CommunityService.skip_target (automatic_segments, seconds, backend.duration);
+            double end = CommunityService.skip_target (automatic_segments, seconds, transport_duration);
             suppress_until = end > seconds ? end : -1;
+            if (decoder_recovering) {
+                double target = seconds.clamp (0, retry_duration);
+                // A file-specific start offset may already be in flight.
+                pending_resume_seek = opening;
+                starting_at_position = false;
+                resume = last_position = queue (mode).seconds = target;
+                changed ();
+                return;
+            }
             seek_loaded (seconds);
         }
 
@@ -2422,7 +2458,7 @@ namespace Anthology {
         private void seek_loaded (double seconds) {
             double target = double.max (0, seconds);
             if (backend.duration > 0) target = double.min (target, backend.duration);
-            resume = 0;
+            resume = 0; pending_resume_seek = false;
             cancel_quality_change ();
             backend.seek (target); seeked (target);
             reset_progress ();
@@ -2431,6 +2467,7 @@ namespace Anthology {
         }
 
         public async void play_pause () {
+            if (decoder_recovering) { pause (); return; }
             if (closing || (busy && !preparing_switch) || suspended) return;
             if (loaded) { pause (); return; }
             yield play_queue (mode);
@@ -2473,7 +2510,7 @@ namespace Anthology {
         }
 
         private void stop_backend () {
-            loaded = false; opening = false; awaiting_network = false; wake_playback = false;
+            loaded = false; opening = false; awaiting_network = false; wake_playback = wake_retry = false;
             pending_end = false; pending_failure = null;
             playback_has_restart = false;
             startup_started = 0; status_text = "";
@@ -2521,19 +2558,22 @@ namespace Anthology {
             update_sponsor_timer ();
             if (sleeping) {
                 cancel_video_autoplay ();
+                wake_retry = recovery_timer != 0;
+                wake_playback = wake_retry || (loaded && !backend.paused) || ((busy || opening) && !desired_paused);
                 cancel_recovery (); clear_handoff ();
-                wake_playback = (loaded && !backend.paused) || ((busy || opening) && !desired_paused);
                 desired_paused = loaded ? backend.paused : desired_paused;
                 if (loaded) backend.set_paused (true);
                 try { yield checkpoint (true); } catch (Error e) { diagnostic (e); }
             } else if (wake_playback) {
-                wake_playback = false;
+                uint64 serial = selection_generation;
+                bool resume_retry = wake_retry;
+                wake_playback = wake_retry = false;
                 while (busy && !closing) {
                     Timeout.add (10, () => { prepare_for_sleep.callback (); return Source.REMOVE; }); yield;
                 }
-                if (!closing && !suspended && current_item != null) {
+                if (!closing && !suspended && serial == selection_generation && current_item != null) {
                     // Re-resolve expired URLs after wake, preserving the last position.
-                    yield retry (false, false);
+                    yield retry (resume_retry, resume_retry && desired_paused);
                 }
             }
             changed ();

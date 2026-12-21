@@ -22,7 +22,8 @@ namespace Anthology {
         internal string? artwork_file_uri;
         public MprisPlayer (PlaybackCoordinator coordinator) { this.coordinator = coordinator; }
         public string playback_status { owned get {
-            return !coordinator.loaded ? "Stopped" : coordinator.backend.paused ? "Paused" : "Playing";
+            if (!coordinator.loaded && !coordinator.decoder_recovering) return "Stopped";
+            return coordinator.transport_paused ? "Paused" : "Playing";
         } }
         public string loop_status {
             owned get { return coordinator.queue (coordinator.mode).repeat_mode == "one" ? "Track" :
@@ -39,7 +40,7 @@ namespace Anthology {
         public double rate {
             get { return coordinator.backend.playback_rate; }
             set {
-                if (value == 0) { if (coordinator.loaded) coordinator.set_paused (true); }
+                if (value == 0) { coordinator.set_paused (true); }
                 else if (value.is_finite () && value >= minimum_rate && value <= maximum_rate) coordinator.backend.speed (value);
             }
         }
@@ -47,13 +48,14 @@ namespace Anthology {
             get { return coordinator.backend.volume; }
             set { if (value.is_finite ()) coordinator.backend.volume = double.max (0, value); }
         }
-        public int64 position { get { return coordinator.loaded ? microseconds (coordinator.backend.position) : 0; } }
+        public int64 position { get { return microseconds (coordinator.transport_position); } }
         public double minimum_rate { get { return 0.25; } }
         public double maximum_rate { get { return 2; } }
         public bool can_control { get { return true; } }
-        public bool can_play { get { return !coordinator.busy && coordinator.queue (coordinator.mode).tracks.length > 0; } }
+        public bool can_play { get { return coordinator.decoder_recovering ||
+            (!coordinator.busy && coordinator.queue (coordinator.mode).tracks.length > 0); } }
         public bool can_pause { get { return can_play || coordinator.preparing_switch; } }
-        public bool can_seek { get { return coordinator.loaded && !coordinator.busy && coordinator.backend.seekable; } }
+        public bool can_seek { get { return coordinator.can_seek; } }
         public bool can_go_next { get {
             var q = coordinator.queue (coordinator.mode);
             bool autoplay = coordinator.mode == "music" ? coordinator.autoplay_music : coordinator.autoplay_video;
@@ -87,22 +89,22 @@ namespace Anthology {
         }
         public async void next () throws DBusError, IOError { if (can_go_next) yield coordinator.skip (false); }
         public async void previous () throws DBusError, IOError { if (can_go_previous) yield coordinator.skip (true); }
-        public void pause () throws DBusError, IOError { if (coordinator.loaded) coordinator.set_paused (true); }
+        public void pause () throws DBusError, IOError { coordinator.set_paused (true); }
         public async void play_pause () throws DBusError, IOError { yield coordinator.play_pause (); }
         public async void play () throws DBusError, IOError {
-            if (!coordinator.loaded) yield coordinator.play_pause ();
+            if (!coordinator.loaded && !coordinator.decoder_recovering) yield coordinator.play_pause ();
             else coordinator.set_paused (false);
         }
         public async void stop () throws DBusError, IOError { yield coordinator.stop (); }
         public async void seek (int64 offset) throws DBusError, IOError {
             if (!can_seek) return;
-            double target = coordinator.backend.position + offset / 1000000.0;
-            if (coordinator.backend.duration > 0 && target > coordinator.backend.duration) { yield next (); return; }
+            double target = coordinator.transport_position + offset / 1000000.0;
+            if (coordinator.transport_duration > 0 && target > coordinator.transport_duration) { yield next (); return; }
             coordinator.seek (double.max (0, target));
         }
         public void set_position (ObjectPath track_id, int64 position) throws DBusError, IOError {
             if (can_seek && track_id == track_path () && position >= 0 &&
-                position / 1000000.0 <= coordinator.backend.duration) coordinator.seek (position / 1000000.0);
+                position / 1000000.0 <= coordinator.transport_duration) coordinator.seek (position / 1000000.0);
         }
         public void open_uri (string uri) throws DBusError, IOError { throw new DBusError.NOT_SUPPORTED ("URI opening is not supported"); }
         public signal void seeked (int64 position);

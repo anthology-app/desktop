@@ -61,6 +61,8 @@ namespace Anthology {
         private const uint64 VIDEO_CACHE_FREE_RESERVE = 1024 * (uint64) 1024 * 1024;
         private NativePlayer? native;
         private Gdk.GLContext? render_context;
+        private int buffer_width;
+        private int buffer_height;
         private bool queued;
         private bool last_buffering;
         private bool last_seekable;
@@ -160,8 +162,14 @@ namespace Anthology {
                 if (hardware_enabled) apply_decoder ();
                 ready ();
             });
+            // GtkGLArea supplies the actual framebuffer size in device
+            // pixels, including after an output or fractional scale change.
+            view.resize.connect ((width, height) => {
+                buffer_width = width;
+                buffer_height = height;
+            });
             view.render.connect (() => {
-                if (native != null && native.render (view) && native_file_loaded && !video_frame_reported && video_width > 0) {
+                if (native != null && native.render (buffer_width, buffer_height) && native_file_loaded && !video_frame_reported && video_width > 0) {
                     video_frame_reported = true;
                     first_video_frame ();
                 }
