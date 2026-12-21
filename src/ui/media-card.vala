@@ -423,7 +423,7 @@ namespace Anthology {
         public signal void watch_state_requested (string action);
 
         public MediaCard (MediaItem item, bool compact = false, string subtitle = "", int title_lines = 0, bool video_row = false,
-                          int text_width = 0, bool show_duration = true, bool search_missing_artist = false) {
+                          int text_width = 0, bool show_duration = true, bool search_missing_artist = false, bool defer_menu = false) {
             Object (orientation: compact || video_row ? Gtk.Orientation.HORIZONTAL : Gtk.Orientation.VERTICAL, spacing: 4);
             compact = compact || video_row;
             this.item = item; this.subtitle = subtitle;
@@ -666,7 +666,8 @@ namespace Anthology {
                 menu.append_section (null, history_menu);
             }
             options = BrowsePane.menu_button ("view-more-symbolic", _("More Actions for %s").printf (item.title));
-            options.menu_model = menu;
+            if (defer_menu) ContextMenu.defer_menu (options, menu);
+            else options.menu_model = menu;
             options.visible = menu.get_n_items () > 0;
             menu.items_changed.connect (() => { options.visible = menu.get_n_items () > 0; });
             notify["playback-busy"].connect (update_playback_actions);
@@ -897,7 +898,8 @@ namespace Anthology {
 
         public MediaRow (MediaItem item, bool show_duration = true, bool video_row = false) {
             Object (orientation: Gtk.Orientation.VERTICAL, spacing: 2);
-            card = new MediaCard (item, true, "", 2, video_row, 0, show_duration);
+            // QueueWatch observes the popover for watchable videos immediately.
+            card = new MediaCard (item, true, "", 2, video_row, 0, show_duration, false, item.kind == "song");
             if (video_row) card.set_video_thumbnail_width (112);
             card.remove_css_class ("media-row");
             card.options.visible = false;

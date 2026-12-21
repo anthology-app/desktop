@@ -10,6 +10,21 @@ namespace Anthology {
         private Gtk.GestureClick click;
         private Gtk.GestureLongPress hold;
 
+        // Queue rows can be bound by GTK long before they are visible. Build
+        // the popover on first use, including for a positioned context click.
+        internal static void defer_menu (Gtk.MenuButton button, MenuModel menu) {
+            button.set_data<MenuModel> ("deferred-menu", menu);
+            button.set_create_popup_func (create_menu);
+        }
+
+        private static void create_menu (Gtk.MenuButton button) {
+            var menu = button.steal_data<MenuModel> ("deferred-menu");
+            if (menu != null) {
+                button.menu_model = menu;
+                button.set_create_popup_func (null);
+            }
+        }
+
         public static void bind (Gtk.Widget owner, Gtk.MenuButton? button) {
             var binding = owner.get_data<ContextMenu> ("context-menu");
             if (binding == null) {
@@ -73,8 +88,9 @@ namespace Anthology {
         }
 
         internal bool popup (double x = -1, double y = -1) {
-            if (button == null || !button.get_mapped () || !button.is_sensitive () ||
-                button.popover == null || button.popover.visible) return false;
+            if (button == null || !button.get_mapped () || !button.is_sensitive ()) return false;
+            if (button.popover == null) create_menu (button);
+            if (button.popover == null || button.popover.visible) return false;
             reset_anchor ();
             if (x >= 0 && y >= 0) {
                 Graphene.Point point;
