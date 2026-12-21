@@ -1,3 +1,7 @@
+# Local fixtures create and delete many temporary files. Keep their metadata
+# operations off the user's session bus, including in non-graphical builds.
+add_test_setup('local_files', env: ['GIO_USE_VFS=local'], is_default: true)
+
 helper_tests = executable('test-helper', backend_sources + files('test_helper.vala'), dependencies: backend_deps)
 link_tests = executable('test-links', link_sources + files('test_links.vala'), dependencies: [gio],
   c_args: ['-DGETTEXT_PACKAGE="anthology"'])
