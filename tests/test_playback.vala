@@ -768,7 +768,13 @@ private async void decoder_recovery () throws Error {
             assert (c.transport_position == 38 && desktop.position == 38000000);
         } else {
             // During backoff the player has stopped. Accept the latest intent.
-            c.seek (49);
+            yield c.configure_hardware (false);
+            assert (!c.hardware_acceleration && c.decoder_recovering);
+            assert (desktop.can_seek && desktop.position == 38000000);
+            yield desktop.seek (11000000);
+            yield c.configure_hardware (true);
+            assert (c.transport_position == 49 && player.tier == DecoderFallback.COPY);
+            assert (player.loads == 2 && c.recovery_count == 2);
             yield c.configure_video_quality (720);
             yield c.prepare_for_sleep (true);
             yield c.prepare_for_sleep (false);

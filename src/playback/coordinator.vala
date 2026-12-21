@@ -2150,7 +2150,10 @@ namespace Anthology {
         public async void configure_hardware (bool enabled) throws Error {
             yield library.run ((r) => { r.state.set_setting ("hardware_decoding", enabled ? "true" : "false"); }, cancel);
             hardware_acceleration = enabled; backend.hardware_decoding (enabled);
-            if (!enabled) {
+            // Disabling hardware already forces software in the backend.
+            // Keep the pending tier so transport commands still target this
+            // retry and re-enabling cannot repeat a failed decoder.
+            if (!enabled && !decoder_recovering) {
                 decoder_limit = DecoderFallback.NONE;
                 backend.decoder_fallback (decoder_limit);
             }
