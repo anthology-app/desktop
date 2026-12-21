@@ -103,6 +103,7 @@ namespace Anthology.Storage {
 
         private void execute (Work work, Repositories repositories, bool read_only) {
             int64 started_at = measure_work ? get_monotonic_time () : 0;
+            int64 cpu_start = measure_work ? thread_cpu_us () : 0;
             bool transaction = false;
             Error? failure = null;
             try {
@@ -110,7 +111,18 @@ namespace Anthology.Storage {
                 if (cancellable != null) cancellable.set_error_if_cancelled ();
                 repositories.database.exec (read_only ? "BEGIN" : "BEGIN IMMEDIATE");
                 transaction = true;
-                work.operation (repositories);
+                if (read_only && cancellable != null) {
+                    repositories.database.watch_read (cancellable);
+                    try {
+                        work.operation (repositories);
+                    } catch (StorageError.DATABASE e) {
+                        // SQLite reports a progress callback abort as SQLITE_INTERRUPT.
+                        cancellable.set_error_if_cancelled ();
+                        throw e;
+                    } finally {
+                        repositories.database.finish_read ();
+                    }
+                } else work.operation (repositories);
                 if (!read_only) repositories.state.collect_pending ();
                 if (cancellable != null) cancellable.set_error_if_cancelled ();
                 repositories.database.exec ("COMMIT");
@@ -119,7 +131,7 @@ namespace Anthology.Storage {
                 if (transaction) repositories.database.rollback ();
                 failure = e;
             }
-            if (measure_work) report_work (work, started_at, read_only ? "reader" : "writer");
+            if (measure_work) report_work (work, started_at, cpu_start, read_only ? "reader" : "writer");
             if (failure == null) work.task.return_boolean (true);
             else work.task.return_error ((owned) failure);
         }
@@ -147,9 +159,17 @@ namespace Anthology.Storage {
             finally { maintaining = false; }
         }
 
-        private static void report_work (Work work, int64 started_at, string worker_name) {
-            stderr.printf ("anthology-sqlite %s %s queue_us=%" + int64.FORMAT + " execution_us=%" + int64.FORMAT + "\n",
-                worker_name, work.category, started_at - work.queued_at, get_monotonic_time () - started_at);
+        private static int64 thread_cpu_us () {
+            Posix.timespec time;
+            if (Posix.clock_gettime (Posix.CLOCK_THREAD_CPUTIME_ID, out time) != 0) return -1;
+            return (int64) time.tv_sec * 1000000 + time.tv_nsec / 1000;
+        }
+
+        private static void report_work (Work work, int64 started_at, int64 cpu_start, string worker_name) {
+            int64 cpu_end = thread_cpu_us ();
+            stderr.printf ("anthology-sqlite %s %s queue_us=%" + int64.FORMAT + " execution_us=%" + int64.FORMAT +
+                " cpu_us=%" + int64.FORMAT + "\n", worker_name, work.category, started_at - work.queued_at,
+                get_monotonic_time () - started_at, cpu_end < 0 || cpu_start < 0 ? -1 : cpu_end - cpu_start);
         }
 
         public async void run (owned LibraryOperation operation, Cancellable? cancellable = null) throws Error {

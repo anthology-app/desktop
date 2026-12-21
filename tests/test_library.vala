@@ -824,6 +824,41 @@ private void test_rollback_and_validation () throws Error {
     fixture.cleanup ();
 }
 
+private void test_interrupt_read () throws Error {
+    var fixture = new Fixture ();
+    var loop = new MainLoop ();
+    var token = new Cancellable ();
+    // Cancel between rows of a single active statement. Checking the token
+    // only after the operation would still drain the entire scan.
+    string scan = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<5000) SELECT x FROM n";
+    int rows = 0;
+    fixture.library.run_read.begin ((r) => {
+        var cursor = r.database.prepare (scan);
+        while (r.database.next (cursor)) {
+            if (++rows == 1) token.cancel ();
+        }
+    }, token, "cancel-scan", (source, result) => {
+        try { fixture.library.run_read.end (result); assert_not_reached (); }
+        catch (Error error) { assert (error is IOError.CANCELLED); }
+        loop.quit ();
+    });
+    loop.run ();
+    assert (rows > 0 && rows < 5000);
+    // The next operation reuses the connection without the cancelled token.
+    rows = 0;
+    fixture.library.run_read.begin ((r) => {
+        var cursor = r.database.prepare (scan);
+        while (r.database.next (cursor)) rows++;
+    }, null, "after-cancel", (source, result) => {
+        try { fixture.library.run_read.end (result); }
+        catch (Error error) { assert_not_reached (); }
+        loop.quit ();
+    });
+    loop.run ();
+    assert (rows == 5000);
+    fixture.cleanup ();
+}
+
 private void test_async_cancellation_and_close () throws Error {
     var fixture = new Fixture ();
     var main_thread = Thread.self<void*> ();
@@ -1514,6 +1549,7 @@ int main (string[] args) {
     Test.add_func ("/storage/media-context-migration-v13", () => checked (test_media_context_migration));
     Test.add_func ("/storage/recent-collections-v7", () => checked (test_recent_collections));
     Test.add_func ("/storage/rollback-validation", () => checked (test_rollback_and_validation));
+    Test.add_func ("/storage/interrupt-read", () => checked (test_interrupt_read));
     Test.add_func ("/storage/async-cancel-close", () => checked (test_async_cancellation_and_close));
     Test.add_func ("/storage/abrupt-process-restart", () => checked (test_abrupt_restart));
     Test.add_func ("/storage/open-failures", () => checked (test_open_failures));
