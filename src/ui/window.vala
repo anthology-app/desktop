@@ -110,6 +110,8 @@ namespace Anthology {
         private ulong transport_handler;
         private ulong seek_handler;
         private ulong message_handler;
+        private ulong sponsor_handler;
+        private Adw.Toast? sponsor_toast;
         private ulong diagnostics_handler;
         private bool maximized_before_fullscreen;
         private PreferencesDialog? preferences;
@@ -197,6 +199,7 @@ namespace Anthology {
             queue_button.action_name = "win.queue";
             header.pack_end (queue_button);
             var menu = new Menu ();
+            menu.append (_("Playback Statistics"), "win.statistics");
             menu.append (_("Preferences"), "win.preferences");
             menu.append (_("Help"), "win.help");
             menu.append (_("Keyboard Shortcuts"), "win.shortcuts");
@@ -339,6 +342,7 @@ namespace Anthology {
             transport_handler = coordinator.backend.transport_changed.connect (update_player);
             seek_handler = coordinator.seeked.connect (refresh_timelines);
             message_handler = coordinator.message.connect (show_message);
+            sponsor_handler = coordinator.sponsor_action.connect (show_sponsor_action);
             diagnostics_handler = coordinator.helper_diagnostics_requested.connect (show_troubleshooting);
             content_stack.notify["visible-child-name"].connect (() => {
                 if (content_stack.visible_child_name != "player") player.cancel_interaction ();
@@ -365,6 +369,9 @@ namespace Anthology {
             add_shortcut_action ("shortcuts", show_shortcuts);
             add_shortcut_action ("downloads", show_downloads);
             add_shortcut_action ("preferences", show_preferences);
+            add_shortcut_action ("statistics", () => {
+                new PlaybackStatistics (coordinator.backend).present (this);
+            });
             add_shortcut_action ("help", show_help);
             add_shortcut_action ("about", show_about);
             var section_action = new SimpleAction ("section", VariantType.STRING);
@@ -1119,6 +1126,21 @@ namespace Anthology {
             queue_button.visible = music_queue && visible_page == "player" && player.music_expanded;
             if (queue_section != "music" && queue_open) set_queue_open (false);
         }
+        private void show_sponsor_action (uint64 serial, string? category, bool undo) {
+            if (sponsor_toast != null) sponsor_toast.dismiss ();
+            if (closing || category == null) return;
+            string title = SponsorMarkers.category_title (category);
+            var toast = new Adw.Toast (undo ? _("Skipped · %s").printf (title) : title);
+            toast.use_markup = false;
+            toast.timeout = undo ? 7 : 0;
+            toast.priority = Adw.ToastPriority.HIGH;
+            toast.button_label = undo ? _("Undo") : _("Skip");
+            toast.button_clicked.connect (() => { coordinator.activate_sponsor_action (serial); });
+            sponsor_toast = toast;
+            toast.dismissed.connect ((dismissed) => { if (sponsor_toast == dismissed) sponsor_toast = null; });
+            toasts.add_toast (toast);
+        }
+
         private void show_message (string message) {
             if (toasts == null) return;
             var toast = new Adw.Toast (message); toast.timeout = 3; toast.use_markup = false;
@@ -1219,6 +1241,8 @@ namespace Anthology {
             }
             stop_timeline_timer ();
             coordinator.disconnect (changed_handler); coordinator.disconnect (message_handler);
+            coordinator.disconnect (sponsor_handler);
+            if (sponsor_toast != null) sponsor_toast.dismiss ();
             coordinator.backend.disconnect (transport_handler); coordinator.disconnect (seek_handler);
             coordinator.disconnect (diagnostics_handler); player.stop (); music_queue.stop ();
             if (downloads != null) downloads.disconnect_manager ();

@@ -3492,8 +3492,10 @@ private async void exercise_community_title_loading (Storage.Library library) th
     for (int i = 0; i < 100 && service.waiting_branding == 0; i++) yield delay (10);
     assert (service.waiting_branding == 1 && title.opacity == 0);
     assert (title.get_width () > 0 && title.get_height () > 0);
+    yield delay (500);
+    assert (title.opacity == 1 && title.label == item.title);
     service.hold_branding = false;
-    for (int i = 0; i < 100 && title.opacity == 0; i++) yield delay (10);
+    for (int i = 0; i < 100 && title.label == item.title; i++) yield delay (10);
     assert (title.opacity == 1 && title.label == "Community browsing title");
     assert (item.title == "Original browsing title" && title.tooltip_text.contains (item.title));
     int calls = service.branding_calls;
@@ -3604,6 +3606,9 @@ private async void exercise_community (Adw.Application app) throws Error {
     for (int i = 0; i < 20 && !has_label (window.video, "Community browsing title"); i++) yield delay ();
     assert (has_label (window.video, "Community browsing title"));
     assert (find_card (window.video).item.title == "Original browsing title");
+    assert (find_card (window.video).activate_action_variant ("dearrow.original", null));
+    assert (has_label (window.video, "Original browsing title"));
+    assert (find_card (window.video).activate_action_variant ("dearrow.original", null));
     for (int i = 0; i < 20 && transport.community_calls == 0; i++) yield delay ();
     assert (transport.community_calls > 0);
     foreach (string kind in new string[] {"channel", "playlist"}) {
@@ -3644,13 +3649,22 @@ private async void exercise_community (Adw.Application app) throws Error {
     assert (has_label (window, "Suggested fixture playlist") && !has_label (window, "Members-only fixture"));
     for (int i = 0; i < 20 && backend.position < 5; i++) yield delay ();
     assert (backend.position == 5);
+    var strip = find_css_widget (window, "sponsor-markers", true);
+    var range = find_css_widget (window, "playback-timeline", true);
+    assert (strip != null && !strip.can_target && range != null && range.tooltip_text.contains ("Intros"));
+    assert (range.tooltip_text.contains ("Highlight"));
+    yield delay (300);
+    yield capture (window, "sponsor-markers");
     jump.clicked (); assert (backend.position == 42);
     var prefs = new PreferencesDialog (app, coordinator, null);
     prefs.present (window); yield wait_preferences (prefs); prefs.visible_page_name = "privacy"; yield delay ();
     var categories = find_sponsor_options (prefs);
     assert (categories != null); categories.expanded = true; yield delay ();
-    assert (((Adw.SwitchRow) find_action_row (prefs, "Intros")).active);
-    assert (!((Adw.SwitchRow) find_action_row (prefs, "Filler and Tangents")).active);
+    var intro = find_action_row (prefs, "Intros") as Adw.ComboRow;
+    assert (intro != null && intro.selected == 1 && intro.grab_focus ());
+    intro.selected = 2; yield wait_preferences (prefs);
+    assert ("intro" in community.manual_categories);
+    assert (((Adw.ComboRow) find_action_row (prefs, "Filler and Tangents")).selected == 0);
     foreach (var scheme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
         Adw.StyleManager.get_default ().color_scheme = scheme; yield delay ();
         yield capture ((Gtk.Widget) prefs.get_root (), scheme == Adw.ColorScheme.FORCE_LIGHT ? "community-light" : "community-dark");
@@ -3763,6 +3777,14 @@ private async void exercise_mcp_preferences (Adw.Application app) throws Error {
         toggle.activate ();
         for (int attempt = 0; !server.enabled && attempt < 100; attempt++) yield delay (10);
         assert (server.enabled && toggle.active);
+        var access = find_action_row (dialog, "Client Access") as Adw.ComboRow;
+        assert (access != null && access.selected == 0 && access.grab_focus ());
+        access.selected = 1;
+        while (server.changing) yield delay (10);
+        assert (server.permissions == McpServer.PLAYBACK);
+        access.selected = 0;
+        while (server.changing) yield delay (10);
+        assert (server.permissions == 0);
         var group = toggle.get_ancestor (typeof (Adw.PreferencesGroup));
         var scroll = group.get_ancestor (typeof (Gtk.ScrolledWindow)) as Gtk.ScrolledWindow;
         Graphene.Rect bounds;
