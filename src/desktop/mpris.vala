@@ -52,7 +52,7 @@ namespace Anthology {
         public double maximum_rate { get { return 2; } }
         public bool can_control { get { return true; } }
         public bool can_play { get { return !coordinator.busy && coordinator.queue (coordinator.mode).tracks.length > 0; } }
-        public bool can_pause { get { return can_play; } }
+        public bool can_pause { get { return can_play || coordinator.preparing_switch; } }
         public bool can_seek { get { return coordinator.loaded && !coordinator.busy && coordinator.backend.seekable; } }
         public bool can_go_next { get {
             var q = coordinator.queue (coordinator.mode);

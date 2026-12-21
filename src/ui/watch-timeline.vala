@@ -135,7 +135,10 @@ namespace Anthology {
             requests++;
             try {
                 var result = yield media.metadata (id, token);
-                if (!token.is_cancelled ()) fallback_chapters = result.get_array_member ("chapters");
+                if (!token.is_cancelled ()) {
+                    fallback_chapters = result.get_array_member ("chapters");
+                    if (playback != null) playback.publish_chapters (id, fallback_chapters);
+                }
             } catch (Error error) {
                 if (!token.is_cancelled ()) PlaybackCoordinator.diagnostic (error);
             } finally {
