@@ -26,52 +26,132 @@ namespace Anthology {
         public int64 dislikes;
     }
 
+    // Share a request before acquiring its network slot. Each consumer has
+    // its own wake source so one disappearing tile cannot cancel another.
+    private class CommunityLookup : Object {
+        public Cancellable token = new Cancellable ();
+        public VideoBranding? branding;
+        public VoteCounts? votes;
+        public int64 checked_at;
+        public int failures;
+        public bool done;
+        public int consumers;
+        public signal void completed ();
+
+        public bool fresh () {
+            bool hit = votes != null || (branding != null && (branding.title != null || branding.timestamp >= 0));
+            int ttl = hit ? 300 : 45;
+            if (failures > 0) ttl = 15 << (failures - 1);
+            return get_monotonic_time () - (branding != null ? branding.checked_at : checked_at) < ttl * TimeSpan.SECOND;
+        }
+
+        public async void wait (Cancellable caller) throws Error {
+            consumers++;
+            try {
+                if (!done) {
+                    var wake = new Cancellable ();
+                    ulong finished = completed.connect (() => { wake.cancel (); });
+                    ulong cancelled = caller.connect (() => { wake.cancel (); });
+                    var source = new CancellableSource (wake);
+                    source.set_callback (() => { wait.callback (); return Source.REMOVE; });
+                    source.attach (MainContext.ref_thread_default ());
+                    yield;
+                    if (cancelled != 0) caller.disconnect (cancelled);
+                    disconnect (finished);
+                }
+                caller.set_error_if_cancelled ();
+                token.set_error_if_cancelled ();
+            } finally {
+                if (--consumers == 0 && !done) token.cancel ();
+            }
+        }
+    }
+
+    private class CommunityPool : Object {
+        public RequestBudget budget = new RequestBudget ();
+        public HashTable<string, CommunityLookup> pending = new HashTable<string, CommunityLookup> (str_hash, str_equal);
+        public HashTable<string, CommunityLookup> cache = new HashTable<string, CommunityLookup> (str_hash, str_equal);
+        private Queue<string> order = new Queue<string> ();
+        private uint capacity;
+
+        public CommunityPool (uint capacity) { this.capacity = capacity; }
+
+        public void remember (string id, CommunityLookup request) {
+            if (!cache.contains (id)) {
+                if (order.length >= capacity) cache.remove (order.pop_head ());
+                order.push_tail (id);
+            }
+            cache[id] = request;
+        }
+
+        public void clear () {
+            foreach (var request in pending.get_values ()) request.token.cancel ();
+            pending.remove_all ();
+            cache.remove_all ();
+            order.clear ();
+        }
+    }
+
     // Optional, read-only community services. No accounts, votes, cookies,
     // telemetry, or persistent response cache are used.
     public class CommunityService : Object {
         public signal void changed ();
+        public signal void dislikes_changed ();
+        public signal void branding_changed ();
+        private signal void drained ();
         public bool sponsorblock { get; private set; }
         public bool dislikes { get; private set; }
         public bool dearrow_titles { get; private set; }
         public bool dearrow_thumbnails { get; private set; }
         public bool highlights { get; private set; }
         public string[] skip_categories { get; private set; default = {"sponsor"}; }
+        public string[] manual_categories { get; private set; default = {}; }
+        public const string[] ALL_CATEGORIES = {"sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "hook", "filler", "music_offtopic"};
         public const string[] EXTRA_CATEGORIES = {"selfpromo", "interaction", "intro", "outro", "preview", "hook", "filler", "music_offtopic"};
         private Storage.Library library;
-        private Soup.Session session = new Soup.Session.with_options ("timeout", 10, "user-agent", "Anthology", null);
+        private Soup.Session session = new Soup.Session.with_options ("timeout", 10, "max-conns", 5, "max-conns-per-host", 3, "user-agent", "Anthology", null);
         private Cancellable lifetime = new Cancellable ();
         private Cancellable sponsor_requests = new Cancellable ();
-        private Cancellable dislike_requests = new Cancellable ();
-        private Cancellable branding_requests = new Cancellable ();
-        private RequestBudget branding_budget = new RequestBudget ();
-        private HashTable<string, VideoBranding> branding_cache = new HashTable<string, VideoBranding> (str_hash, str_equal);
-        private HashTable<string, bool> branding_pending = new HashTable<string, bool> (str_hash, str_equal);
+        private CommunityPool branding_pool = new CommunityPool (128);
+        private CommunityPool votes_pool = new CommunityPool (64);
+        private int64 sponsor_retry;
+        private int64 votes_retry;
         private int requests;
         private bool closing;
 
         public CommunityService (Storage.Library library) { this.library = library; }
 
         public async void restore () throws Error {
+            string[] categories = {}, manual = {};
+            bool sponsors = false, estimates = false, titles = false, thumbnails = false, points = false;
             yield library.run ((r) => {
-                sponsorblock = r.state.setting ("sponsorblock") == "true";
-                dislikes = r.state.setting ("return_youtube_dislike") == "true";
-                dearrow_titles = r.state.setting ("dearrow_titles") == "true";
-                dearrow_thumbnails = r.state.setting ("dearrow_thumbnails") == "true";
-                highlights = r.state.setting ("sponsorblock_highlights") == "true";
-                string[] categories = {"sponsor"};
-                foreach (string category in EXTRA_CATEGORIES)
-                    if (r.state.setting ("sponsorblock_" + category) == "true") categories += category;
-                skip_categories = categories;
+                sponsors = r.state.setting ("sponsorblock") == "true";
+                estimates = r.state.setting ("return_youtube_dislike") == "true";
+                titles = r.state.setting ("dearrow_titles") == "true";
+                thumbnails = r.state.setting ("dearrow_thumbnails") == "true";
+                points = r.state.setting ("sponsorblock_highlights") == "true";
+                foreach (string category in ALL_CATEGORIES) {
+                    if (r.state.setting ("sponsorblock_" + category) != "true") continue;
+                    categories += category;
+                    if (r.state.setting ("sponsorblock_manual_" + category) == "true") manual += category;
+                }
             });
+            apply_preferences (sponsors, estimates, categories, manual, points, titles, thumbnails);
         }
 
         public async void configure (bool skip_sponsors, bool show_dislikes, string[]? categories = null,
-                                     bool? show_highlights = null, bool? titles = null, bool? thumbnails = null) throws Error {
-            string[] selected = {"sponsor"};
+                                     bool? show_highlights = null, bool? titles = null, bool? thumbnails = null,
+                                     string[]? manual = null) throws Error {
+            string[] selected = {}, prompted = {};
             foreach (string category in categories ?? skip_categories)
-                if (category != "sponsor" && !(category in EXTRA_CATEGORIES)) throw new IOError.INVALID_ARGUMENT ("Unknown SponsorBlock category");
-            foreach (string category in EXTRA_CATEGORIES)
-                if (category in (categories ?? skip_categories)) selected += category;
+                if (!(category in ALL_CATEGORIES)) throw new IOError.INVALID_ARGUMENT ("Unknown SponsorBlock category");
+            foreach (string category in manual ?? manual_categories)
+                if (!(category in ALL_CATEGORIES)) throw new IOError.INVALID_ARGUMENT ("Unknown manual category");
+            foreach (string category in ALL_CATEGORIES) {
+                if (!(category in (categories ?? skip_categories))) continue;
+                selected += category;
+                if (category in (manual ?? manual_categories)) prompted += category;
+            }
             bool next_highlights = show_highlights ?? highlights;
             bool next_titles = titles ?? dearrow_titles;
             bool next_thumbnails = thumbnails ?? dearrow_thumbnails;
@@ -81,26 +161,33 @@ namespace Anthology {
                 r.state.set_setting ("dearrow_titles", next_titles ? "true" : "false");
                 r.state.set_setting ("dearrow_thumbnails", next_thumbnails ? "true" : "false");
                 r.state.set_setting ("sponsorblock_highlights", next_highlights ? "true" : "false");
-                foreach (string category in EXTRA_CATEGORIES)
+                foreach (string category in ALL_CATEGORIES) {
                     r.state.set_setting ("sponsorblock_" + category, category in selected ? "true" : "false");
+                    r.state.set_setting ("sponsorblock_manual_" + category, category in prompted ? "true" : "false");
+                }
             });
-            // Changing one service must not cancel an in-flight request for the
-            // other service: its current watch page may not request it again.
-            if (sponsorblock != skip_sponsors || highlights != next_highlights ||
-                string.joinv (",", skip_categories) != string.joinv (",", selected)) {
+            apply_preferences (skip_sponsors, show_dislikes, selected, prompted, next_highlights, next_titles, next_thumbnails);
+        }
+
+        private void apply_preferences (bool sponsors, bool estimates, string[] selected, string[] manual,
+                                        bool points, bool titles, bool thumbnails) {
+            bool segment_options = sponsorblock != sponsors || highlights != points ||
+                string.joinv (",", skip_categories) != string.joinv (",", selected);
+            bool actions = string.joinv (",", manual_categories) != string.joinv (",", manual);
+            bool vote_options = dislikes != estimates;
+            bool branding_options = dearrow_titles != titles || dearrow_thumbnails != thumbnails;
+            if (segment_options) {
                 sponsor_requests.cancel (); sponsor_requests = new Cancellable ();
             }
-            if (dislikes != show_dislikes) {
-                dislike_requests.cancel (); dislike_requests = new Cancellable ();
-            }
-            if (dearrow_titles != next_titles || dearrow_thumbnails != next_thumbnails) {
-                branding_requests.cancel (); branding_requests = new Cancellable ();
-                branding_cache.remove_all ();
-            }
-            skip_categories = selected; highlights = next_highlights;
-            dearrow_titles = next_titles; dearrow_thumbnails = next_thumbnails;
-            sponsorblock = skip_sponsors; dislikes = show_dislikes;
-            changed ();
+            if (vote_options) votes_pool.clear ();
+            if (branding_options) branding_pool.clear ();
+            if (dearrow_thumbnails && !thumbnails) ArtworkCache.cancel_community ();
+            skip_categories = selected; manual_categories = manual; highlights = points;
+            dearrow_titles = titles; dearrow_thumbnails = thumbnails;
+            sponsorblock = sponsors; dislikes = estimates;
+            if (vote_options) dislikes_changed ();
+            if (branding_options) branding_changed ();
+            if (segment_options || actions || vote_options || branding_options) changed ();
         }
 
         private async Json.Node scoped_request (string url, Cancellable cancel, Cancellable scope) throws Error {
@@ -126,7 +213,24 @@ namespace Anthology {
             return true;
         }
 
+        internal static int64 retry_delay (string? header) {
+            int64 seconds;
+            if (header != null) {
+                if (int64.try_parse (header, out seconds, null, 10) && seconds >= 0) return seconds.clamp (1, 86400);
+                var date = Soup.date_time_new_from_http_string (header);
+                if (date != null) return (date.to_unix () - new DateTime.now_utc ().to_unix ()).clamp (1, 86400);
+            }
+            return 60;
+        }
+
+        private void request_finished () {
+            if (--requests == 0 && closing) drained ();
+        }
+
         public virtual async Json.Node get_json (string url, Cancellable cancel) throws Error {
+            bool votes = url.has_prefix ("https://returnyoutubedislikeapi.com/");
+            if (get_monotonic_time () < (votes ? votes_retry : sponsor_retry))
+                throw new IOError.BUSY ("Community service rate limited");
             var token = new Cancellable ();
             var scope = lifetime;
             ulong handler = cancel.connect (() => { token.cancel (); });
@@ -140,6 +244,12 @@ namespace Anthology {
                 var input = yield session.send_async (message, Priority.LOW, token);
                 try {
                     if (message.status_code == 404) return new Json.Node (Json.NodeType.NULL);
+                    if (message.status_code == 429 || message.status_code == 503) {
+                        int64 delay = retry_delay (message.response_headers.get_one ("Retry-After"));
+                        int64 until = get_monotonic_time () + delay * TimeSpan.SECOND;
+                        if (votes) votes_retry = int64.max (votes_retry, until);
+                        else sponsor_retry = int64.max (sponsor_retry, until);
+                    }
                     if (message.status_code != 200) throw new IOError.FAILED ("Community service unavailable");
                     var bytes = new ByteArray ();
                     while (true) {
@@ -152,14 +262,16 @@ namespace Anthology {
                     bytes.append ({0});
                     var parser = new Json.Parser ();
                     parser.load_from_data ((string) bytes.data, bytes.len - 1);
-                    return parser.get_root ().copy ();
+                    var root = parser.get_root ();
+                    if (root == null) throw new IOError.INVALID_DATA ("Empty community response");
+                    return root.copy ();
                 } finally { try { yield input.close_async (Priority.LOW, null); } catch (Error ignored) {} }
             } finally {
                 var source = MainContext.default ().find_source_by_id (deadline);
                 if (source != null) source.destroy ();
                 if (handler != 0) cancel.disconnect (handler);
                 if (shutdown != 0) scope.disconnect (shutdown);
-                requests--;
+                request_finished ();
             }
         }
 
@@ -203,10 +315,11 @@ namespace Anthology {
         }
 
         public async SponsorSegment[] sponsors (string id, Cancellable cancel) throws Error {
-            if (closing || !sponsorblock || !valid_id (id)) return {};
+            if (closing || !sponsorblock || !valid_id (id) || (skip_categories.length == 0 && !highlights)) return {};
             string hash = Checksum.compute_for_string (ChecksumType.SHA256, id).substring (0, 4);
-            string query = "?category=" + string.joinv ("&category=", skip_categories) + "&actionType=skip";
-            if (highlights) query += "&category=poi_highlight&actionType=poi";
+            string query = skip_categories.length > 0 ?
+                "?category=" + string.joinv ("&category=", skip_categories) + "&actionType=skip" : "";
+            if (highlights) query += (query == "" ? "?" : "&") + "category=poi_highlight&actionType=poi";
             var root = yield scoped_request ("https://sponsor.ajay.app/api/skipSegments/" + hash + query, cancel, sponsor_requests);
             return sponsorblock ? parse_segments (root, id, skip_categories, highlights) : new SponsorSegment[0];
         }
@@ -257,50 +370,60 @@ namespace Anthology {
         // first frame, without briefly presenting the provider's title.
         public VideoBranding? cached_branding (string id) {
             if (closing || !(dearrow_titles || dearrow_thumbnails) || !valid_id (id)) return null;
-            var cached = branding_cache[id];
-            return cached != null && get_monotonic_time () - cached.checked_at < 300000000 ? cached : null;
+            var cached = branding_pool.cache[id];
+            return cached != null && cached.fresh () ? cached.branding : null;
         }
 
-        public async VideoBranding branding (string id, Cancellable cancel) throws Error {
-            if (closing || !(dearrow_titles || dearrow_thumbnails) || !valid_id (id)) return new VideoBranding ();
-            var scope = branding_requests;
-            var token = new Cancellable ();
-            ulong caller = cancel.connect (() => { token.cancel (); });
-            ulong preference = scope.connect (() => { token.cancel (); });
+        private async void fetch (CommunityPool pool, CommunityLookup request, string id, bool deferred) {
             requests++;
             try {
-                while (branding_pending.contains (id)) {
-                    token.set_error_if_cancelled ();
-                    Timeout.add (10, () => { branding.callback (); return Source.REMOVE; }); yield;
-                }
-                var cached = cached_branding (id);
-                if (cached != null) return cached;
-                var lease = yield branding_budget.acquire (token);
+                var lease = yield pool.budget.acquire (request.token, deferred);
                 try {
-                    token.set_error_if_cancelled ();
-                    while (branding_pending.contains (id)) {
-                        token.set_error_if_cancelled ();
-                        Timeout.add (10, () => { branding.callback (); return Source.REMOVE; }); yield;
-                    }
-                    cached = cached_branding (id);
-                    if (cached != null) return cached;
-                    branding_pending[id] = true;
-                    try {
+                    if (pool == branding_pool) {
                         string hash = Checksum.compute_for_string (ChecksumType.SHA256, id).substring (0, 4);
-                        VideoBranding result;
-                        try { result = parse_branding (yield get_json ("https://sponsor.ajay.app/api/branding/" + hash, token), id); }
-                        catch (Error e) { token.set_error_if_cancelled (); result = new VideoBranding (); }
-                        token.set_error_if_cancelled ();
-                        if (branding_cache.size () >= 128) branding_cache.remove_all ();
-                        branding_cache[id] = result;
-                        return result;
-                    } finally { branding_pending.remove (id); }
+                        var root = yield get_json ("https://sponsor.ajay.app/api/branding/" + hash, request.token);
+                        request.branding = parse_branding (root, id);
+                    } else {
+                        var root = yield get_json ("https://returnyoutubedislikeapi.com/votes?videoId=" + id, request.token);
+                        if (root.get_node_type () != Json.NodeType.NULL) request.votes = parse_votes (root, id);
+                    }
                 } finally { lease.release (); }
+            } catch (Error e) {
+                var previous = pool.cache[id];
+                request.failures = previous == null ? 1 : int.min (previous.failures + 1, 4);
+                if (pool == branding_pool) request.branding = new VideoBranding ();
             } finally {
-                if (caller != 0) cancel.disconnect (caller);
-                if (preference != 0) scope.disconnect (preference);
-                requests--;
+                if (pool.pending[id] == request) {
+                    pool.pending.remove (id);
+                    if (!request.token.is_cancelled ()) {
+                        request.checked_at = get_monotonic_time ();
+                        pool.remember (id, request);
+                    }
+                }
+                request.done = true;
+                request.completed ();
+                request_finished ();
             }
+        }
+
+        private async CommunityLookup lookup (CommunityPool pool, string id, Cancellable cancel, bool deferred) throws Error {
+            cancel.set_error_if_cancelled ();
+            var cached = pool.cache[id];
+            if (cached != null && cached.fresh ()) return cached;
+            var request = pool.pending[id];
+            if (request == null || request.token.is_cancelled ()) {
+                request = new CommunityLookup ();
+                pool.pending[id] = request;
+                fetch.begin (pool, request, id, deferred);
+            } else if (!deferred) pool.budget.prioritize (request.token);
+            yield request.wait (cancel);
+            if (closing || pool.cache[id] != request) throw new IOError.CANCELLED ("Community request superseded");
+            return request;
+        }
+
+        public async VideoBranding branding (string id, Cancellable cancel, bool deferred = false) throws Error {
+            if (closing || !(dearrow_titles || dearrow_thumbnails) || !valid_id (id)) return new VideoBranding ();
+            return (yield lookup (branding_pool, id, cancel, deferred)).branding;
         }
 
         public static int64 parse_dislikes (Json.Node root, string id) throws Error {
@@ -327,10 +450,9 @@ namespace Anthology {
 
         public async VoteCounts vote_counts (string id, Cancellable cancel) throws Error {
             if (closing || !dislikes || !valid_id (id)) throw new IOError.NOT_SUPPORTED ("Dislike estimates disabled");
-            var result = yield scoped_request ("https://returnyoutubedislikeapi.com/votes?videoId=" + id, cancel, dislike_requests);
-            cancel.set_error_if_cancelled ();
-            if (!dislikes) throw new IOError.CANCELLED ("Dislike estimates disabled");
-            return parse_votes (result, id);
+            var request = yield lookup (votes_pool, id, cancel, false);
+            if (request.votes == null) throw new IOError.FAILED ("Dislike estimate unavailable");
+            return request.votes;
         }
 
         public static double skip_target (SponsorSegment[] segments, double position, double duration) {
@@ -350,9 +472,16 @@ namespace Anthology {
         }
 
         public async void close () {
-            closing = true; lifetime.cancel (); branding_requests.cancel (); session.abort ();
-            branding_cache.remove_all ();
-            while (requests > 0) { Timeout.add (10, () => { close.callback (); return Source.REMOVE; }); yield; }
+            closing = true;
+            lifetime.cancel (); sponsor_requests.cancel ();
+            branding_pool.clear (); votes_pool.clear ();
+            if (dearrow_thumbnails) ArtworkCache.cancel_community ();
+            session.abort ();
+            if (requests > 0) {
+                ulong handler = drained.connect (() => { close.callback (); });
+                yield;
+                disconnect (handler);
+            }
         }
     }
 }

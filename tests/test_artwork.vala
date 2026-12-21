@@ -132,6 +132,17 @@ private async void advanced_suite () throws Error {
     assert (cleared_request && !FileUtils.test (cache_path (slow), FileTest.EXISTS));
     assert ((yield ArtworkCache.usage ()).images == 0);
 
+    // A stale community image returns immediately while revalidation runs.
+    // Turning thumbnails off stops that unattended network request.
+    string thumbnail = "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=aaaaaaaaaaa&time=1";
+    FileUtils.set_data (cache_path (thumbnail), transport.bytes.get_data ());
+    int cancelled = transport.cancellations;
+    assert ((yield ArtworkCache.load (thumbnail)) != null);
+    ArtworkCache.cancel_community ();
+    for (int i = 0; i < 400 && transport.cancellations == cancelled; i++) yield delay ();
+    assert (transport.cancellations == cancelled + 1);
+    yield ArtworkCache.clear ();
+
     // Zero disables disk caching while retaining a bounded memory cache.
     yield ArtworkCache.configure (0);
     var memory = yield ArtworkCache.load (uri);

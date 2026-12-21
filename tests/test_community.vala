@@ -2,6 +2,7 @@ using Anthology;
 
 private class FixtureCommunity : CommunityService {
     public int calls;
+    public Cancellable active;
     public string last_url;
     public string response;
     public bool slow;
@@ -9,7 +10,7 @@ private class FixtureCommunity : CommunityService {
     public bool waiting;
     public FixtureCommunity (Storage.Library library) { base (library); }
     public override async Json.Node get_json (string url, Cancellable cancel) throws Error {
-        calls++; last_url = url;
+        calls++; last_url = url; active = cancel;
         string payload = response;
         if (slow) {
             waiting = true;
@@ -22,6 +23,143 @@ private class FixtureCommunity : CommunityService {
         var parser = new Json.Parser (); parser.load_from_data (payload);
         return parser.get_root ().copy ();
     }
+}
+
+private async void test_concurrency (Storage.Library library) throws Error {
+    var service = new FixtureCommunity (library);
+    yield service.configure (true, true, null, false, true, false);
+    service.response = "{}";
+    // Warm the start interval so both duplicates arrive before a slot opens.
+    yield service.branding ("zzzzzzzzzzz", new Cancellable ());
+    service.slow = true;
+    int completed = 0;
+    bool cancelled = false;
+    Cancellable? first = null;
+    foreach (string id in new string[] {"aaaaaaaaaaa", "aaaaaaaaaaa", "bbbbbbbbbbb"}) {
+        var caller = new Cancellable ();
+        if (first == null) first = caller;
+        service.branding.begin (id, caller, false, (obj, res) => {
+            try { service.branding.end (res); }
+            catch (IOError.CANCELLED expected) { cancelled = true; }
+            catch (Error e) { assert_not_reached (); }
+            completed++;
+        });
+    }
+    Timeout.add (950, () => { test_concurrency.callback (); return Source.REMOVE; }); yield;
+    int started = service.calls - 1;
+    first.cancel ();
+    while (!cancelled) { Timeout.add (5, () => { test_concurrency.callback (); return Source.REMOVE; }); yield; }
+    stdout.printf ("DeArrow starts after 950 ms: %d\n", started);
+    service.release_response = true;
+    while (completed != 3) {
+        Timeout.add (5, () => { test_concurrency.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (started == 2 && service.calls == 3 && completed == 3);
+    assert (service.cached_branding ("aaaaaaaaaaa") != null);
+    // Cancelling the last consumer must stop shared work even if the
+    // transport delays its cancellation acknowledgement.
+    service.release_response = false; cancelled = false;
+    var solo = new Cancellable ();
+    service.branding.begin ("ccccccccccc", solo, false, (obj, res) => {
+        try { service.branding.end (res); assert_not_reached (); }
+        catch (IOError.CANCELLED expected) { cancelled = true; }
+        catch (Error e) { assert_not_reached (); }
+    });
+    while (!service.waiting) { Timeout.add (5, () => { test_concurrency.callback (); return Source.REMOVE; }); yield; }
+    solo.cancel ();
+    while (!cancelled) { Timeout.add (5, () => { test_concurrency.callback (); return Source.REMOVE; }); yield; }
+    assert (service.active.is_cancelled ());
+    service.release_response = true;
+    yield service.close ();
+}
+
+private async void test_votes (Storage.Library library) throws Error {
+    var service = new FixtureCommunity (library);
+    yield service.configure (false, true);
+    int notifications = 0;
+    service.dislikes_changed.connect (() => { notifications++; });
+    service.slow = true;
+    service.response = """{"id":"aaaaaaaaaaa","likes":7,"dislikes":3}""";
+    var left = new Cancellable ();
+    var right = new Cancellable ();
+    bool cancelled = false, finished = false;
+    service.vote_counts.begin ("aaaaaaaaaaa", left, (obj, res) => {
+        try { service.vote_counts.end (res); assert_not_reached (); }
+        catch (IOError.CANCELLED expected) { cancelled = true; }
+        catch (Error e) { assert_not_reached (); }
+    });
+    service.vote_counts.begin ("aaaaaaaaaaa", right, (obj, res) => {
+        try { assert (service.vote_counts.end (res).dislikes == 3); }
+        catch (Error e) { assert_not_reached (); }
+        finished = true;
+    });
+    left.cancel ();
+    yield service.configure (true, true, {"intro"}, true, true, false, {"intro"});
+    while (!cancelled) { Timeout.add (5, () => { test_votes.callback (); return Source.REMOVE; }); yield; }
+    assert (notifications == 0 && !finished && service.calls == 1);
+    service.release_response = true;
+    while (!finished) { Timeout.add (5, () => { test_votes.callback (); return Source.REMOVE; }); yield; }
+    assert ((yield service.vote_counts ("aaaaaaaaaaa", right)).likes == 7 && service.calls == 1);
+    service.slow = false;
+    foreach (string id in new string[] {"bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"}) {
+        int before = service.calls;
+        service.response = id == "bbbbbbbbbbb" ? "null" : id == "ccccccccccc" ? "{" : "{}";
+        for (int i = 0; i < 2; i++) {
+            try { yield service.vote_counts (id, right); assert_not_reached (); }
+            catch (IOError.FAILED expected) {}
+        }
+        assert (service.calls == before + 1);
+    }
+    service.slow = true; service.release_response = false; cancelled = false;
+    service.vote_counts.begin ("eeeeeeeeeee", right, (obj, res) => {
+        try { service.vote_counts.end (res); assert_not_reached (); }
+        catch (IOError.CANCELLED expected) { cancelled = true; }
+        catch (Error e) { assert_not_reached (); }
+    });
+    while (!service.waiting) { Timeout.add (5, () => { test_votes.callback (); return Source.REMOVE; }); yield; }
+    yield service.configure (true, false);
+    assert (notifications == 1 && service.active.is_cancelled ());
+    service.release_response = true;
+    while (!cancelled) { Timeout.add (5, () => { test_votes.callback (); return Source.REMOVE; }); yield; }
+    var restored = new CommunityService (library);
+    yield restored.restore ();
+    assert (restored.skip_categories.length == 1 && restored.skip_categories[0] == "intro");
+    assert (restored.manual_categories.length == 1 && restored.manual_categories[0] == "intro");
+    int before = service.calls;
+    yield service.configure (true, false, {}, false);
+    assert ((yield service.sponsors ("aaaaaaaaaaa", right)).length == 0 && service.calls == before);
+    yield service.configure (true, false, {}, true);
+    service.response = "[]";
+    yield service.sponsors ("aaaaaaaaaaa", right);
+    assert (service.last_url.contains ("?category=poi_highlight&actionType=poi") && service.calls == before + 1);
+    yield restored.close ();
+    yield service.close ();
+}
+
+private void test_cache () {
+    var pool = new CommunityPool (2);
+    var a = new CommunityLookup ();
+    var b = new CommunityLookup ();
+    var c = new CommunityLookup ();
+    pool.remember ("a", a); pool.remember ("b", b); pool.remember ("c", c);
+    assert (pool.cache["a"] == null && pool.cache["b"] == b && pool.cache["c"] == c);
+    a.votes = new VoteCounts ();
+    a.checked_at = get_monotonic_time () - 299 * TimeSpan.SECOND;
+    assert (a.fresh ());
+    a.checked_at -= 2 * TimeSpan.SECOND;
+    assert (!a.fresh ());
+    b.checked_at = get_monotonic_time () - 44 * TimeSpan.SECOND;
+    assert (b.fresh ());
+    b.checked_at -= 2 * TimeSpan.SECOND;
+    assert (!b.fresh ());
+    c.failures = 1; c.checked_at = get_monotonic_time () - 16 * TimeSpan.SECOND;
+    assert (!c.fresh ());
+    c.failures = 2; assert (c.fresh ());
+    assert (CommunityService.retry_delay ("90") == 90);
+    assert (CommunityService.retry_delay ("invalid") == 60);
+    assert (CommunityService.retry_delay (null) == 60);
+    string date = Soup.date_time_to_string (new DateTime.now_utc ().add_minutes (2), Soup.DateFormat.HTTP);
+    assert (CommunityService.retry_delay (date) >= 119 && CommunityService.retry_delay (date) <= 120);
 }
 
 private async void exercise () throws Error {
@@ -63,14 +201,14 @@ private async void exercise () throws Error {
     service.response = """{"id":"aaaaaaaaaaa","likes":9876,"dislikes":1234}""";
     var counts = yield service.vote_counts ("aaaaaaaaaaa", cancel);
     assert (counts.likes == 9876 && counts.dislikes == 1234);
-    service.response = """{"id":"aaaaaaaaaaa","dislikes":1234}""";
-    assert ((yield service.vote_counts ("aaaaaaaaaaa", cancel)).likes == -1);
+    service.response = """{"id":"bbbbbbbbbbb","dislikes":1234}""";
+    assert ((yield service.vote_counts ("bbbbbbbbbbb", cancel)).likes == -1);
     assert ((yield service.dislike_count ("aaaaaaaaaaa", cancel)) == 1234);
     foreach (string response in new string[] {
         "{\"id\":\"bbbbbbbbbbb\",\"dislikes\":5}", "{\"id\":\"aaaaaaaaaaa\",\"dislikes\":-1}",
         "{\"id\":\"aaaaaaaaaaa\",\"dislikes\":\"5\"}", "[]"}) {
-        service.response = response;
-        try { yield service.dislike_count ("aaaaaaaaaaa", cancel); assert_not_reached (); }
+        var parser = new Json.Parser (); parser.load_from_data (response);
+        try { CommunityService.parse_votes (parser.get_root (), "aaaaaaaaaaa"); assert_not_reached (); }
         catch (IOError.INVALID_DATA expected) {}
     }
     int calls = service.calls;
@@ -163,7 +301,7 @@ private async void exercise () throws Error {
     assert (restored.dearrow_titles && restored.dearrow_thumbnails && restored.highlights);
     assert ("intro" in restored.skip_categories && !("filler" in restored.skip_categories));
     service.slow = true; service.release_response = false; finished = false; cancelled = false;
-    service.branding.begin ("ccccccccccc", cancel, (obj, res) => {
+    service.branding.begin ("ccccccccccc", cancel, false, (obj, res) => {
         try { service.branding.end (res); }
         catch (IOError.CANCELLED expected) { cancelled = true; }
         catch (Error e) { assert_not_reached (); }
@@ -180,6 +318,9 @@ private async void exercise () throws Error {
     }
     assert (cancelled);
     yield service.configure (false, false);
+    yield test_concurrency (library);
+    yield test_votes (library);
+    test_cache ();
     yield service.close (); yield restored.close (); yield library.close ();
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
     DirUtils.remove (directory);

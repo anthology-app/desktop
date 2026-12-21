@@ -11,7 +11,12 @@ namespace Anthology {
         private Soup.Session session = new Soup.Session.with_options ("timeout", 15, "max-conns", 4,
             "max-conns-per-host", 4, "user-agent", "Anthology", null);
 
+        private int64 thumbnail_retry;
+
         public virtual async ArtworkResponse fetch (string uri, string? etag, string? modified, Cancellable cancel) throws Error {
+            bool thumbnail = uri.has_prefix ("https://dearrow-thumb.ajay.app/");
+            if (thumbnail && get_monotonic_time () < thumbnail_retry)
+                throw new IOError.BUSY ("Community thumbnails rate limited");
             var transfer = new Cancellable ();
             ulong handler = cancel.connect (() => { transfer.cancel (); });
             uint deadline = Timeout.add_seconds (20, () => { transfer.cancel (); return Source.REMOVE; });
@@ -23,6 +28,10 @@ namespace Anthology {
                 if (modified != null) message.request_headers.replace ("If-Modified-Since", modified);
                 var stream = yield session.send_async (message, Priority.DEFAULT, transfer);
                 try {
+                    if (thumbnail && (message.status_code == 429 || message.status_code == 503)) {
+                        int64 delay = CommunityService.retry_delay (message.response_headers.get_one ("Retry-After"));
+                        thumbnail_retry = int64.max (thumbnail_retry, get_monotonic_time () + delay * TimeSpan.SECOND);
+                    }
                     var result = new ArtworkResponse ();
                     result.etag = validator (message.response_headers.get_one ("ETag"));
                     result.modified = validator (message.response_headers.get_one ("Last-Modified"));
@@ -224,6 +233,17 @@ namespace Anthology {
             requests = new HashTable<string, ArtworkRequest> (str_hash, str_equal);
             memory_order = new Queue<ArtworkEntry> ();
             prune.begin ();
+        }
+
+        // Stale artwork may be revalidating after its last visible consumer
+        // has gone away. A preference change must also revoke these requests.
+        internal static void cancel_community () {
+            if (requests == null) return;
+            requests.foreach_remove ((uri, job) => {
+                if (!uri.has_prefix ("https://dearrow-thumb.ajay.app/")) return false;
+                job.cancel.cancel ();
+                return true;
+            });
         }
 
         public static void release_memory () {
