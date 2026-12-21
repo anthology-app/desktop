@@ -12,7 +12,8 @@ if get_option('playback_experiment') or get_option('native_app')
   gtk = dependency('gtk4', version: '>=4.12')
   mpv = dependency('mpv', version: '>=2.5')
   epoxy = dependency('epoxy', version: '>=1.5')
-  playback_bridge = static_library('anthology-mpv-bridge', 'playback/mpv-bridge.c', dependencies: [gtk, mpv, epoxy])
+  playback_bridge = static_library('anthology-mpv-bridge', 'playback/mpv-bridge.c', dependencies: [gtk, mpv, epoxy,
+    dependency('libavformat'), dependency('libavutil')])
 endif
 if get_option('playback_experiment') and not get_option('native_app')
   soup = dependency('libsoup-3.0', version: '>=3.0')

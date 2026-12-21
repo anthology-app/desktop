@@ -118,6 +118,8 @@ namespace Anthology {
         private string? activity_override_id;
         private string? activity_override_mode;
         private Provider provider;
+        private bool trace_playback = Environment.get_variable ("ANTHOLOGY_PLAYBACK_TIMING") == "1";
+        private int64 buffering_started;
         private int64 startup_started;
         private int64 startup_stage;
         private bool startup_ready;
@@ -131,11 +133,24 @@ namespace Anthology {
         private void trace_startup (string stage) {
             if (startup_started == 0) return;
             int64 now = get_monotonic_time ();
-            if (Environment.get_variable ("ANTHOLOGY_PLAYBACK_TIMING") == "1")
+            if (trace_playback)
                 stderr.printf ("Playback startup: %s %.1f ms (total %.1f ms)\n", stage,
                     (now - startup_stage) / 1000.0, (now - startup_started) / 1000.0);
             startup_stage = now;
         }
+
+        private void trace_buffering () {
+            if (!trace_playback) return;
+            if (backend.buffering && loaded && buffering_started == 0) {
+                buffering_started = get_monotonic_time ();
+                stderr.printf ("Playback buffering started (%.1f s ahead)\n", backend.buffered_seconds);
+            } else if ((!backend.buffering || !loaded) && buffering_started != 0) {
+                stderr.printf ("Playback buffering ended after %.1f ms (%.1f s ahead)\n",
+                    (get_monotonic_time () - buffering_started) / 1000.0, backend.buffered_seconds);
+                buffering_started = 0;
+            }
+        }
+
         private Cancellable cancel = new Cancellable ();
         private Cancellable? resolution_cancel;
         private uint64 selection_generation;
@@ -234,6 +249,7 @@ namespace Anthology {
                 changed ();
             });
             changed.connect (() => {
+                trace_buffering ();
                 watch_buffering ();
                 if (busy || closing || suspended) clear_handoff ();
                 if (pending_failure != null && !busy) {
@@ -271,6 +287,7 @@ namespace Anthology {
             // Allow for rounded metadata and the last time-pos notification.
             if (duration <= position + 5 || (position == 0 && !backend.uses_native_network && active_cache_uri == null))
                 return false;
+            if (trace_playback) stderr.printf ("Playback interrupted by early EOF\n");
             recover_interruption ();
             return true;
         }
@@ -295,13 +312,17 @@ namespace Anthology {
                 return;
             }
             progress_ticks = 0;
-            if (get_monotonic_time () - progress_time >= (opening ? 45 : 20) * TimeSpan.SECOND)
+            if (get_monotonic_time () - progress_time >= (opening ? 45 : 20) * TimeSpan.SECOND) {
+                if (trace_playback) stderr.printf ("Playback stalled during %s\n", opening ? "opening" : "playback");
                 recover_interruption ();
+            }
         }
 
         private void handle_failure (PlaybackFailure reason) {
             if (closing || load_selection != selection_generation || (!loaded && !opening)) return;
             if (busy) { pending_failure = reason; return; }
+            if (trace_playback) stderr.printf ("Playback failure %s (%.1f s ahead)\n",
+                reason.to_string (), backend.buffered_seconds);
             if (loaded) {
                 last_position = playback_position ();
                 desired_paused = backend.paused;
@@ -438,6 +459,7 @@ namespace Anthology {
             int height = lower_height ();
             if (height == 0) return false;
             lowering_from = automatic_height;
+            if (trace_playback) stderr.printf ("Playback lowering automatic quality to %dp\n", height);
             automatic_height = height;
             automatic_steps++;
             return true;

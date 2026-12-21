@@ -1,5 +1,7 @@
 #include "mpv-bridge.h"
 #include <mpv/client.h>
+#include <libavformat/avio.h>
+#include <libavutil/opt.h>
 #include <mpv/stream_cb.h>
 #include <mpv/render_gl.h>
 #include <epoxy/gl.h>
@@ -37,6 +39,7 @@ struct AnthologyPlayer {
     gboolean replacing;
     gboolean awaiting_start;
     gboolean split_audio;
+    gboolean prefer_lavf;
     gboolean monitor_split;
     uint64_t stream_probe;
     double next_stream_probe;
@@ -193,7 +196,8 @@ static AnthologyPlayer *create_player(const char *audio_output, gboolean sample)
         {"audio-display", "no"}, {"sub-auto", "no"}, {"resume-playback", "no"},
         {"audio-client-name", "Anthology"}, {"title", "${media-title}"}, {"force-media-title", "Anthology"},
         // Bounded ranges avoid servers throttling a single open-ended request.
-        {"stream-lavf-o", "request_size=1048576,multiple_requests=1,short_seek_size=1048576"},
+        {"stream-lavf-o", "request_size=4194304,multiple_requests=1,short_seek_size=1048576,"
+                          "reconnect=1,reconnect_on_http_error=5xx,reconnect_delay_max=2,reconnect_max_retries=2"},
         {"demuxer-cache-unlink-files", "immediate"},
         {"demuxer-lavf-o", "live_start_index=-1"},
         // Copy decoders work with GTK's GL context without platform display interop.
@@ -208,11 +212,16 @@ static AnthologyPlayer *create_player(const char *audio_output, gboolean sample)
     }
     // mpv may select its curl stream driver before trying FFmpeg. Older
     // builds without that driver still honor the FFmpeg dictionary above.
-    int curl_status = mpv_set_option_string(player->handle, "curl-max-request-size", "1MiB");
+    int curl_status = mpv_set_option_string(player->handle, "curl-max-request-size", "4MiB");
     if (curl_status < 0 && curl_status != MPV_ERROR_OPTION_NOT_FOUND) {
         anthology_player_free(player);
         return NULL;
     }
+    // A failed curl range can look like a clean EOF on just one track.
+    // Prefer FFmpeg for recordings only when it can bound HTTP requests.
+    const AVClass *http = avio_protocol_get_class("http");
+    player->prefer_lavf = curl_status >= 0 && http &&
+        av_opt_find(&http, "request_size", NULL, 0, AV_OPT_SEARCH_FAKE_OBJ);
     if (!sample) {
         char *cache_dir = g_build_filename(g_get_user_cache_dir(), "anthology", "video", NULL);
         if (g_file_test("/proc/self/fd", G_FILE_TEST_IS_DIR) && g_mkdir_with_parents(cache_dir, 0700) == 0) {
@@ -479,7 +488,7 @@ static int set_http_headers(AnthologyPlayer *player, const char **headers) {
     return status;
 }
 
-int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers, double start) {
+int anthology_player_load(AnthologyPlayer *player, const char *url, const char *audio, const char **headers, double start, gboolean recording) {
     if ((http_source(url) || http_source(audio)) && !has_network_route(player))
         return MPV_ERROR_OPTION_ERROR;
     // A failed asynchronous disable must not carry optional processing into
@@ -494,7 +503,8 @@ int anthology_player_load(AnthologyPlayer *player, const char *url, const char *
     }
     int status = set_http_headers(player, headers);
     if (status < 0) return status;
-    if (!audio && start <= 0) {
+    gboolean use_lavf = recording && player->prefer_lavf && http_source(url);
+    if (!audio && start <= 0 && !use_lavf) {
         const char *command[] = {"loadfile", url, "replace", NULL};
         return anthology_player_command(player, command);
     }
@@ -502,9 +512,13 @@ int anthology_player_load(AnthologyPlayer *player, const char *url, const char *
     // Bind audio and the resume offset to this entry. Separate asynchronous property
     // writes can race with a load, and a global setting survives the entry.
     char offset[G_ASCII_DTOSTR_BUF_SIZE];
-    char *keys[2];
-    mpv_node values[2];
+    char *keys[3];
+    mpv_node values[3];
     mpv_node_list options = {.keys = keys, .values = values};
+    if (use_lavf) {
+        keys[options.num] = "curl-enabled";
+        values[options.num++] = (mpv_node){.format = MPV_FORMAT_STRING, .u.string = "no"};
+    }
     if (audio) {
         keys[options.num] = "audio-files-append";
         values[options.num++] = (mpv_node){.format = MPV_FORMAT_STRING, .u.string = (char *) audio};

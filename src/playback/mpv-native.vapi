@@ -29,7 +29,7 @@ namespace Anthology {
         public bool render (Gtk.GLArea area);
         public bool needs_render ();
         public int command ([CCode (array_length = false, array_null_terminated = true)] string[] args);
-        public int load (string url, string? audio, [CCode (array_length = false, array_null_terminated = true)] string[] headers, double start = 0);
+        public int load (string url, string? audio, [CCode (array_length = false, array_null_terminated = true)] string[] headers, double start = 0, bool recording = false);
         public int configure_video_cache (bool enabled);
         public unowned string? video_cache_directory ();
         [CCode (cname = "anthology_video_cache_bytes")]

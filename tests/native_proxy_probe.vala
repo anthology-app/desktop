@@ -11,7 +11,7 @@ int main (string[] args) {
     var player = new NativePlayer ("null");
     if (player == null) return 1;
     int configured = player.configure_proxy (args[2]);
-    bool preserved = protocol_option ("request_size") == "1048576" && protocol_option ("multiple_requests") == "1" &&
+    bool preserved = protocol_option ("request_size") == "4194304" && protocol_option ("multiple_requests") == "1" &&
         protocol_option ("short_seek_size") == "1048576";
     bool loaded = false, restarted = false, failed = false, ended = false;
     bool supported = fixture_options (args[3], args[4]);
