@@ -630,17 +630,19 @@ namespace Anthology {
                 var chooser = new Gtk.FileDialog ();
                 chooser.title = variant == "audio" ? _("Choose Music Download Folder") : _("Choose Video Download Folder");
                 string current_folder = downloads.destination_for (variant);
+                File? initial_folder = null;
                 // A not-yet-used default folder may not exist. Portals ignore
                 // nonexistent initial folders and open an unrelated location.
                 yield Storage.FileSafety.run (() => {
                     if (DirUtils.create_with_parents (current_folder, 0700) != 0)
                         throw new IOError.PERMISSION_DENIED ("Cannot create download folder");
                     Storage.FileSafety.directory_identity (current_folder);
+                    initial_folder = File.new_for_path (current_folder);
                 }, cancel);
                 if (stopping) return;
-                chooser.initial_folder = File.new_for_path (current_folder);
+                chooser.initial_folder = initial_folder;
                 var selected = yield chooser.select_folder (get_root () as Gtk.Window, cancel);
-                string? path = selected.get_path ();
+                string? path = yield Storage.FileSafety.path_async (selected, cancel);
                 if (path == null || stopping || path == downloads.destination_for (variant)) return;
                 var confirmation = new Adw.AlertDialog (_("Change Download Folder?"),
                     _("Move downloads to the new folder. Files moved or changed outside Anthology stay where they are."));

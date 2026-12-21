@@ -193,7 +193,7 @@ namespace Anthology {
             string directory = test_path == null ? Path.build_filename (Environment.get_user_state_dir (), "anthology") : Path.get_dirname (test_path);
             if (DirUtils.create_with_parents (directory, 0700) != 0 || FileUtils.chmod (directory, 0700) != 0)
                 throw new IOError.FAILED ("Cannot protect sync recovery state");
-            checkpoint_file = File.new_for_path (test_path ?? Path.build_filename (directory, "sync-host-head.json"));
+            checkpoint_file = Storage.FileSafety.local_file (test_path ?? Path.build_filename (directory, "sync-host-head.json"));
             Json.Object? previous = null;
             try {
                 uint8[] bytes; string? etag;

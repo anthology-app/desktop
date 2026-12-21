@@ -501,7 +501,7 @@ namespace Anthology {
             try {
                 intact = (yield Storage.FileSafety.fingerprint_async (job.final_path, token)) == job.fingerprint;
                 if (intact) {
-                    var info = yield File.new_for_path (job.final_path).query_info_async (FileAttribute.STANDARD_SIZE,
+                    var info = yield Storage.FileSafety.local_file (job.final_path).query_info_async (FileAttribute.STANDARD_SIZE,
                         FileQueryInfoFlags.NOFOLLOW_SYMLINKS, Priority.DEFAULT, token);
                     bytes = info.get_size ();
                 }
@@ -689,11 +689,11 @@ namespace Anthology {
                             throw IOError.from_errno (Posix.errno);
                     }, active_cancel);
                 }
-                var staging = File.new_for_path (staging_path (job));
+                var staging = Storage.FileSafety.local_file (staging_path (job));
                 yield load_rows ();
                 string source = yield run_attempts (job, media.service_id, active_cancel);
                 active_cancel.set_error_if_cancelled ();
-                var path = File.new_for_path (source);
+                var path = Storage.FileSafety.local_file (source);
                 if (path.get_parent () == null || !path.get_parent ().equal (staging)) throw new HelperError.PROTOCOL ("Download escaped staging");
                 string basename = path.get_basename ();
                 int dot = basename.last_index_of_char ('.');

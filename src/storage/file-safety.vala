@@ -8,6 +8,20 @@ namespace Anthology.Storage {
     }
 
     public class FileSafety : Object {
+        // These paths are also used directly by POSIX, SQLite or mpv. Keep their
+        // filesystem identity without a synchronous GVfs LookupMountByFusePath.
+        public static File local_file (string path) {
+            return Vfs.get_local ().get_file_for_path (path);
+        }
+
+        // A chooser may return a GVfs file whose FUSE path requires a D-Bus call.
+        public static async string? path_async (File file, Cancellable cancel) throws Error {
+            string? path = null;
+            yield run (() => { path = file.get_path (); }, cancel);
+            cancel.set_error_if_cancelled ();
+            return path;
+        }
+
         public static async void run (owned FileOperation operation, Cancellable? cancel = null) throws Error {
             var context = new FileWork ((owned) operation);
             var task = new Task (context, cancel, (source, result) => { run.callback (); });

@@ -379,7 +379,16 @@ namespace Anthology {
         }
 
         private async void open_folder (string directory) {
-            try { yield AppInfo.launch_default_for_uri_async (File.new_for_path (directory).get_uri (), null, null); }
+            // Even the async launcher can resolve the URI back to a GVfs file
+            // on the calling context. Keep both conversions on the worker.
+            var token = lifetime;
+            try {
+                yield Storage.FileSafety.run (() => {
+                    string uri = File.new_for_path (directory).get_uri ();
+                    token.set_error_if_cancelled ();
+                    AppInfo.launch_default_for_uri (uri, null);
+                }, token);
+            }
             catch (Error e) { report (_("Could not open the download folder")); }
         }
 

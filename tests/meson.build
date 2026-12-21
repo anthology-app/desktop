@@ -141,8 +141,10 @@ if get_option('native_app')
   test('incremental library model retention', library_refresh_tests, timeout: 30)
   queue_view_tests = executable('test-queue-view', files('playback-doubles.vala', 'test_queue_view.vala'),
     dependencies: ui_dep, c_args: app_c_args)
-  download_ui_tests = executable('test-download-ui', files('playback-doubles.vala', 'test_download_ui.vala'),
+  download_ui_tests = executable('test-download-ui', files('playback-doubles.vala', 'test_download_ui.vala', 'file-path-probe.c'),
     dependencies: ui_dep,
+    link_args: ['-Wl,--wrap=g_file_new_for_path', '-Wl,--wrap=g_file_get_path',
+      '-Wl,--wrap=g_app_info_launch_default_for_uri', '-Wl,--wrap=g_app_info_launch_default_for_uri_async'],
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   share_tests = executable('test-share', files('playback-doubles.vala', 'test_share.vala'),
     dependencies: ui_dep,

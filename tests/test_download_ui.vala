@@ -1,5 +1,8 @@
 using Anthology;
 
+[CCode (cname = "anthology_test_folder_launches")]
+private extern int folder_launches ();
+
 private class UiDownloads : DownloadRunner {
     public bool hold;
     public bool deny;
@@ -119,6 +122,12 @@ private async void exercise (Adw.Application app) throws Error {
     yield check_folder_after_cancelled_move ();
     ArtworkCache.network_enabled = false;
     string folder = DirUtils.make_tmp ("anthology-download-ui-XXXXXX");
+    var selection = Storage.FileSafety.local_file (folder);
+    var lookup = new Cancellable ();
+    assert ((yield Storage.FileSafety.path_async (selection, lookup)) == folder);
+    selection.set_data ("cancel-during-lookup", lookup);
+    try { yield Storage.FileSafety.path_async (selection, lookup); assert_not_reached (); }
+    catch (IOError.CANCELLED expected) {}
     string path = Path.build_filename (folder, "library.sqlite3");
     var library = yield Storage.Library.open (path);
     var runner = new UiDownloads ();
@@ -152,6 +161,9 @@ private async void exercise (Adw.Application app) throws Error {
     var completed = download_item (pane, "Completed fixture");
     var running = download_item (pane, "Running fixture");
     assert (completed != null && running != null);
+    assert (completed.activate_action_variant ("download.open", null));
+    for (int i = 0; i < 200 && folder_launches () == 0; i++) yield delay ();
+    assert (folder_launches () == 1);
     if (runner.covered_song != null) {
         for (int i = 0; i < 200 && completed.thumbnail.texture == null; i++) yield delay ();
         assert (completed.thumbnail.texture != null && !running.thumbnail.visible);

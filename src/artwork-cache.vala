@@ -151,7 +151,7 @@ namespace Anthology {
         private static File image_file (string uri, bool metadata = false) {
             string name = image_name (uri);
             if (metadata) name = name.substring (0, 64) + ".meta";
-            return File.new_for_path (Path.build_filename (directory (), name));
+            return Storage.FileSafety.local_file (Path.build_filename (directory (), name));
         }
 
         private static bool cache_name (string name, string suffix = ".image") {
@@ -500,7 +500,7 @@ namespace Anthology {
             try {
                 if (job.generation != generation || clearing || disk_limit_images == 0) return;
                 DirUtils.create_with_parents (directory (), 0700);
-                var folder = File.new_for_path (directory ());
+                var folder = Storage.FileSafety.local_file (directory ());
                 var info = yield folder.query_info_async ("standard::type", FileQueryInfoFlags.NOFOLLOW_SYMLINKS, Priority.LOW, job.cancel);
                 if (info.get_file_type () != FileType.DIRECTORY) return;
                 if (disk_entries == null) yield scan_disk ();
@@ -550,7 +550,7 @@ namespace Anthology {
             var result = new GLib.List<FileInfo> ();
             FileEnumerator enumerator;
             try {
-                enumerator = yield File.new_for_path (directory ()).enumerate_children_async (
+                enumerator = yield Storage.FileSafety.local_file (directory ()).enumerate_children_async (
                     "standard::name,standard::type,standard::size,time::modified,time::modified-usec",
                     FileQueryInfoFlags.NOFOLLOW_SYMLINKS, Priority.LOW, null);
             } catch (IOError.NOT_FOUND ignored) { return result; }
@@ -667,7 +667,7 @@ namespace Anthology {
         }
 
         private static async void remove_file (string name) throws Error {
-            try { yield File.new_for_path (Path.build_filename (directory (), name)).delete_async (Priority.LOW, null); }
+            try { yield Storage.FileSafety.local_file (Path.build_filename (directory (), name)).delete_async (Priority.LOW, null); }
             catch (IOError.NOT_FOUND ignored) {}
         }
 

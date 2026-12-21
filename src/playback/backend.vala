@@ -450,7 +450,7 @@ namespace Anthology {
 
         private static async int64 available_video_cache (string directory, Cancellable? cancel) {
             try {
-                var info = yield File.new_for_path (directory).query_filesystem_info_async (FileAttribute.FILESYSTEM_FREE, Priority.LOW, cancel);
+                var info = yield Storage.FileSafety.local_file (directory).query_filesystem_info_async (FileAttribute.FILESYSTEM_FREE, Priority.LOW, cancel);
                 return video_cache_budget (info.get_attribute_uint64 (FileAttribute.FILESYSTEM_FREE));
             } catch (Error ignored) {} // A smaller memory buffer remains available.
             return 0;

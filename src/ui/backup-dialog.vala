@@ -54,7 +54,8 @@ namespace Anthology {
             try {
                 var dialog = chooser (_("Export Library Backup")); dialog.initial_name = "anthology-library.json";
                 var file = yield dialog.save (get_root () as Gtk.Window, cancel);
-                if (file.get_path () == null) throw new IOError.NOT_SUPPORTED ("Backup requires a local file");
+                if ((yield Storage.FileSafety.path_async (file, cancel)) == null)
+                    throw new IOError.NOT_SUPPORTED ("Backup requires a local file");
                 status.label = _("Exporting library…");
                 yield library.run ((r) => {
                     string data = r.backup.export_data (history, cancel);
@@ -96,7 +97,8 @@ namespace Anthology {
             set_working (true);
             try {
                 var file = yield chooser (_("Restore Library Backup")).open (get_root () as Gtk.Window, cancel);
-                if (file.get_path () == null) throw new IOError.NOT_SUPPORTED ("Backup requires a local file");
+                if ((yield Storage.FileSafety.path_async (file, cancel)) == null)
+                    throw new IOError.NOT_SUPPORTED ("Backup requires a local file");
                 var confirmation = new Adw.AlertDialog (_("Restore Library?"),
                     _("Merge the backup into your library. Existing playlists, preferences, and saved positions are kept."));
                 confirmation.add_response ("cancel", _("Cancel")); confirmation.add_response ("restore", _("Restore"));
