@@ -214,9 +214,10 @@ namespace Anthology {
         }
 
         internal static int64 retry_delay (string? header) {
-            int64 seconds;
-            if (header != null) {
-                if (int64.try_parse (header, out seconds, null, 10) && seconds >= 0) return seconds.clamp (1, 86400);
+            int64 seconds = 0;
+            if (header != null && header != "") {
+                if (header[0].isdigit () && int64.try_parse (header, out seconds, null, 10))
+                    return seconds.clamp (1, 86400);
                 var date = Soup.date_time_new_from_http_string (header);
                 if (date != null) return (date.to_unix () - new DateTime.now_utc ().to_unix ()).clamp (1, 86400);
             }
@@ -225,6 +226,21 @@ namespace Anthology {
 
         private void request_finished () {
             if (--requests == 0 && closing) drained ();
+        }
+
+        // JSON-GLib exposes strings through NUL-terminated APIs. Reject an
+        // escaped NUL before it can truncate IDs or member names. The default
+        // parser also accepts nonstandard octal escapes. Skip escaped slashes
+        // in pairs so literal backslash text is preserved.
+        private static bool has_escaped_nul (string payload) {
+            int offset = 0;
+            while ((offset = payload.index_of ("\\", offset)) >= 0) {
+                char escape = payload[offset + 1];
+                if (escape == '\0') break;
+                if (escape == '0' || payload.offset (offset).has_prefix ("\\u0000")) return true;
+                offset += 2;
+            }
+            return false;
         }
 
         public virtual async Json.Node get_json (string url, Cancellable cancel) throws Error {
@@ -260,6 +276,8 @@ namespace Anthology {
                         bytes.append (chunk.get_data ());
                     }
                     bytes.append ({0});
+                    if (has_escaped_nul ((string) bytes.data))
+                        throw new IOError.INVALID_DATA ("Invalid community response string");
                     var parser = new Json.Parser ();
                     parser.load_from_data ((string) bytes.data, bytes.len - 1);
                     var root = parser.get_root ();

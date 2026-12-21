@@ -238,6 +238,9 @@ if get_option('native_app')
   playlist_artwork_ui_tests = executable('test-playlist-artwork-ui', files('test_playlist_artwork_ui.vala'),
     dependencies: ui_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
+  community_live = executable('test-community-live', files('live_community.vala'),
+    dependencies: core_dep,
+    include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   library_live = executable('test-library-live', files('live_library.vala'),
     dependencies: core_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
@@ -341,6 +344,7 @@ if get_option('native_app')
 endif
 if get_option('live_probes')
   if get_option('native_app')
+    test('live community services', community_live, args: ['--live'], suite: 'live', timeout: 60)
     test('live full downloads', downloads_live, args: ['--live'], suite: 'live', timeout: 600)
     test('live library refresh', library_live, args: ['--live'], suite: 'live', timeout: 300)
     test('live native application', application_live, args: ['--live'],

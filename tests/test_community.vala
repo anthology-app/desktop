@@ -157,9 +157,67 @@ private void test_cache () {
     c.failures = 2; assert (c.fresh ());
     assert (CommunityService.retry_delay ("90") == 90);
     assert (CommunityService.retry_delay ("invalid") == 60);
+    assert (CommunityService.retry_delay ("") == 60);
+    assert (CommunityService.retry_delay ("+5") == 60);
+    assert (CommunityService.retry_delay ("0") == 1);
+    assert (CommunityService.retry_delay ("90000") == 86400);
     assert (CommunityService.retry_delay (null) == 60);
     string date = Soup.date_time_to_string (new DateTime.now_utc ().add_minutes (2), Soup.DateFormat.HTTP);
     assert (CommunityService.retry_delay (date) >= 119 && CommunityService.retry_delay (date) <= 120);
+}
+
+// Exercise the real Soup transport through a non-forwarding loopback proxy.
+private async void test_transport (Storage.Library library) throws Error {
+    var proxy = new Soup.Server ("server-header", "Anthology fixture", null);
+    uint status = 200;
+    int hits = 0;
+    string body = "";
+    proxy.add_handler (null, (server, message, path, query) => {
+        hits++;
+        assert (message.get_method () == "GET");
+        message.set_status (status, null);
+        if (status == 302) message.get_response_headers ().replace ("Location", "/unexpected");
+        if (status == 429 || status == 503) message.get_response_headers ().replace ("Retry-After", "90");
+        message.set_response ("application/json", Soup.MemoryUse.COPY, body.data);
+    });
+    proxy.listen_local (0, Soup.ServerListenOptions.IPV4_ONLY);
+    var network = NetworkProxy.get_default ();
+    yield network.configure (library, "custom", proxy.get_uris ().data.to_string ());
+    string target = "http://127.0.0.1:1/fixture";
+    var cancel = new Cancellable ();
+    var service = new CommunityService (library);
+    // JSON-GLib returns a truncated C string for an embedded escaped NUL.
+    foreach (string escape in new string[] {"\\u0000", "\\0", "\\00", "\\000"}) {
+        body = """{"id":"aaaaaaaaaaa%swrong","dislikes":42}""".printf (escape);
+        try {
+            var response = yield service.get_json (target, cancel);
+            CommunityService.parse_votes (response, "aaaaaaaaaaa");
+            assert_not_reached ();
+        } catch (IOError.INVALID_DATA expected) {}
+    }
+    body = """{"title":"literal \\u0000"}""";
+    assert ((yield service.get_json (target, cancel)).get_object ().get_string_member ("title") == "literal \\u0000");
+    body = string.nfill (512 * 1024 + 1, ' ');
+    try { yield service.get_json (target, cancel); assert_not_reached (); }
+    catch (IOError.INVALID_DATA expected) {}
+    body = "{}";
+    status = 302;
+    try { yield service.get_json (target, cancel); assert_not_reached (); }
+    catch (IOError.FAILED expected) {}
+    assert (hits == 7);
+    foreach (uint code in new uint[] {429, 503}) {
+        status = code;
+        int before = hits;
+        try { yield service.get_json (target, cancel); assert_not_reached (); }
+        catch (IOError.FAILED expected) {}
+        try { yield service.get_json (target + "/other", cancel); assert_not_reached (); }
+        catch (IOError.BUSY expected) {}
+        assert (hits == before + 1);
+        yield service.close ();
+        service = new CommunityService (library);
+    }
+    yield service.close ();
+    proxy.disconnect ();
 }
 
 private async void exercise () throws Error {
@@ -273,6 +331,9 @@ private async void exercise () throws Error {
         "bbbbbbbbbbb":{"titles":[{"title":"Wrong video","original":false,"votes":10}]}}""";
     var branding = yield service.branding ("aaaaaaaaaaa", cancel);
     assert (branding.title == "Clear title & details" && branding.timestamp == 42.5);
+    var locked = new Json.Parser ();
+    locked.load_from_data ("""{"aaaaaaaaaaa":{"titles":[{"title":"Locked","original":false,"locked":true,"votes":-1}]}}""");
+    assert (CommunityService.parse_branding (locked.get_root (), "aaaaaaaaaaa").title == "Locked");
     assert (!service.last_url.contains ("aaaaaaaaaaa") && service.last_url.contains ("/branding/" + hash));
     string thumbnail = branding.thumbnail_uri ("aaaaaaaaaaa");
     assert (CommunityService.valid_thumbnail_uri (thumbnail));
@@ -321,12 +382,14 @@ private async void exercise () throws Error {
     yield test_concurrency (library);
     yield test_votes (library);
     test_cache ();
+    yield test_transport (library);
     yield service.close (); yield restored.close (); yield library.close ();
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
     DirUtils.remove (directory);
 }
 
 int main (string[] args) {
+    NetworkProxy.capture_environment ();
     Test.init (ref args);
     int result = 1;
     var loop = new MainLoop ();
