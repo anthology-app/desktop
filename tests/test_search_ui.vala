@@ -215,6 +215,12 @@ private void run_case (Adw.ColorScheme scheme) {
 int main (string[] args) {
     Environment.set_variable ("GTK_A11Y", "none", true); Environment.set_variable ("GSETTINGS_BACKEND", "memory", true);
     Test.init (ref args); Adw.init ();
+    // Keep the parent surface idle while mapping the native popup. GTK
+    // shares their frame clock and can report two presentation times for
+    // one frame if the entry is still animating when the popup appears.
+    var settings = Gtk.Settings.get_default ();
+    settings.gtk_enable_animations = false;
+    settings.gtk_cursor_blink = false;
     Test.add_func ("/search/suggestions-light", () => { run_case (Adw.ColorScheme.FORCE_LIGHT); });
     Test.add_func ("/search/suggestions-dark", () => { run_case (Adw.ColorScheme.FORCE_DARK); });
     int result = Test.run ();
