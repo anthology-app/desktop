@@ -149,7 +149,7 @@ namespace Anthology {
             var args = new Json.Object ();
             Json.Object payload;
             if (uri == PLAYBACK_URI) payload = now_playing ();
-            else if (uri == DOWNLOADS_URI) payload = list_downloads (args);
+            else if (uri == DOWNLOADS_URI) payload = yield list_downloads (args, cancel);
             else if (uri.has_prefix (PLAYLIST_PREFIX)) {
                 args.set_string_member ("category", "playlist");
                 args.set_string_member ("playlist_id", uri.substring (PLAYLIST_PREFIX.length));
@@ -214,7 +214,7 @@ namespace Anthology {
                 case "set_like": return yield set_like (args, cancel);
                 case "set_follow": return yield set_follow (args, cancel);
                 case "edit_watch_state": return yield edit_watch_state (args, cancel);
-                case "list_downloads": return list_downloads (args);
+                case "list_downloads": return yield list_downloads (args, cancel);
                 case "edit_downloads": return yield edit_downloads (args, cancel);
                 default: throw new McpError.UNKNOWN_TOOL ("Unknown Anthology tool.");
             }
@@ -609,7 +609,7 @@ namespace Anthology {
                 var item = yield media (required (args, "id"), mode, cancel);
                 cancel.set_error_if_cancelled ();
                 queue = player.queue (mode);
-                if (player.busy || queue.tracks.length >= 10000) throw new McpError.FAILED ("The queue is busy or full.");
+                if (player.busy || queue.tracks.length >= Storage.QueueSnapshot.MAX_ENTRIES) throw new McpError.FAILED ("The queue is busy or full.");
                 var existing = new GenericSet<string> (str_hash, str_equal);
                 foreach (var track in queue.tracks) if (track.item.id == item.id) existing.add (track.entry.id);
                 if (action == "next") yield player.enqueue_next (item, mode);
@@ -973,11 +973,14 @@ namespace Anthology {
             return success ();
         }
 
-        private Json.Object list_downloads (Json.Object args) throws Error {
+        private async Json.Object list_downloads (Json.Object args, Cancellable cancel) throws Error {
             int offset = page_offset (args), limit = page_limit (args);
             var items = new Json.Array ();
-            var rows = downloads.rows;
-            for (int i = offset; i < page_end (offset, limit, rows.length); i++) {
+            Storage.DownloadListEntry[] rows = {};
+            yield saved.library.run_read ((r) => {
+                rows = r.downloads.page (limit + 1, null, Storage.DownloadFilter.ALL, offset);
+            }, cancel, "downloads-list");
+            for (int i = 0; i < int.min (limit, rows.length); i++) {
                 var row = rows[i];
                 var item = new Json.Object ();
                 item.set_string_member ("job_id", row.job.id);
@@ -989,7 +992,7 @@ namespace Anthology {
                 item.set_int_member ("total_bytes", row.job.total_bytes);
                 items.add_object_element (item);
             }
-            return page (items, offset, limit, rows.length);
+            return page (items, offset, limit, offset + rows.length);
         }
 
         private async Json.Object edit_downloads (Json.Object args, Cancellable cancel) throws Error {

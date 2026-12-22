@@ -133,9 +133,7 @@ namespace Anthology {
         private Gtk.Button? playlist_retry;
         private Adw.NavigationPage? playlist_page;
         private Adw.Banner? undo_banner;
-        private Storage.Entry? removed_entry;
-        private int removed_position;
-        private string? removed_playlist;
+        private Storage.PlaylistRemoval? removed_entry;
 
         public LibraryPane (string mode, LibraryService service, Adw.NavigationView navigation) {
             Object (orientation: Gtk.Orientation.VERTICAL, spacing: 8);
@@ -262,7 +260,7 @@ namespace Anthology {
                     playlist_status = null; playlist_loading = null; playlist_retry = null; playlist_placeholders = null;
                     playlist_page = null; playlist_header = null;
                     playlist_play = null; playlist_shuffle = null; playlist_more = playlist_reading = false;
-                    undo_banner = null; removed_entry = null; removed_playlist = null;
+                    undo_banner = null; removed_entry = null;
                 }
             });
             service_handler = service.changed.connect (() => {
@@ -290,9 +288,16 @@ namespace Anthology {
             if (view == null) return false;
             for (uint i = 0; i < view.count; i++) {
                 var row = (LibraryResult) view.model.get_item (i);
-                if (items.contains (mode + ":" + row.item.id)) return true;
+                if (items.contains (mode + ":" + row.item.id) ||
+                    (mode == "music" && row.item.kind == "video" && items.contains ("video:" + row.item.id))) return true;
             }
             return false;
+        }
+
+        private bool available_offline (MediaItem item, string id, HashTable<string, bool> videos,
+                                        HashTable<string, bool>? audio) {
+            if (item.live) return false;
+            return (audio != null && audio.contains (id)) || (item.kind == "video" && videos.contains (id));
         }
 
         private void invalidate_playlist () {
@@ -712,11 +717,12 @@ namespace Anthology {
                             string[] ids = {};
                             foreach (var item in media) ids += item.id;
                             var links = r.catalog.page_creators (ids);
-                            var available = r.downloads.available_media (ids, mode == "music" ? "audio" : "video", mode == "music" ? 0 : quality);
+                            var videos = r.downloads.available_media (ids, "video", quality);
+                            var audio = mode == "music" ? r.downloads.available_media (ids, "audio", 0) : null;
                             foreach (var item in media) {
                                 var loaded_item = LibraryService.from_creators (item, mode,
                                     links.contains (item.id) ? links[item.id].data : new Storage.Creator[0]);
-                                page += new LibraryResult (loaded_item, available.contains (item.id) ? _("Available offline") : "");
+                                page += new LibraryResult (loaded_item, available_offline (loaded_item, item.id, videos, audio) ? _("Available offline") : "");
                             }
                             if (media.length < int.min (PAGE_SIZE, limit - loaded)) break;
                         }
@@ -1029,7 +1035,7 @@ namespace Anthology {
             if (playlist_loading != null) playlist_loading.loading = false;
             play_cancel.cancel ();
             playlist_offset = 0; playlist_filter = "";
-            selected_playlist = playlist.id; playlist_more = false; removed_entry = null; removed_playlist = null;
+            selected_playlist = playlist.id; playlist_more = false; removed_entry = null;
             var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 12);
             box.margin_bottom = 18;
             var hero = new DetailHeader (true);
@@ -1177,14 +1183,15 @@ namespace Anthology {
                         foreach (var entry in entries)
                             if (entry.media_id != null && !entry.unavailable) ids += entry.media_id;
                         var links = r.catalog.page_creators (ids);
-                        var available = r.downloads.available_media (ids, mode == "music" ? "audio" : "video", mode == "music" ? 0 : quality);
+                        var videos = r.downloads.available_media (ids, "video", quality);
+                        var audio = mode == "music" ? r.downloads.available_media (ids, "audio", 0) : null;
                         foreach (var entry in entries) {
                             int position = offset++;
                             if (entry.media_id == null || entry.unavailable) continue;
                             var item = LibraryService.from_creators (r.catalog.get_media (entry.media_id), mode,
                                 links.contains (entry.media_id) ? links[entry.media_id].data : new Storage.Creator[0]);
                             if (!item.playable || !matches (item, query)) continue;
-                            var result = new LibraryResult (item, available.contains (entry.media_id) ? _("Available offline") : "");
+                            var result = new LibraryResult (item, available_offline (item, entry.media_id, videos, audio) ? _("Available offline") : "");
                             result.entry = entry; result.position = position; result.total = total;
                             desired += result;
                             if (desired.length == target) break;
@@ -1375,21 +1382,13 @@ namespace Anthology {
         private async void remove_entry (string id, string entry_id) {
             requests++;
             try {
-                Storage.Entry? removed = null; int position = 0; string title = "";
-                yield service.library.run ((r) => {
-                    var entries = r.playlists.entries (id);
-                    for (int i = 0; i < entries.length; i++) if (entries[i].id == entry_id) { removed = entries[i]; position = i; break; }
-                    if (removed != null) {
-                        if (removed.media_id == null) title = removed.title;
-                        else {
-                            var media = r.catalog.get_media (removed.media_id);
-                            title = media.title;
-                        }
-                    }
-                    r.playlists.remove_entry (id, entry_id);
-                }, cancel);
-                removed_entry = removed; removed_position = position; removed_playlist = id;
-                if (undo_banner != null && selected_playlist == id) { undo_banner.title = _("Removed “%s” from playlist").printf (title); undo_banner.revealed = true; }
+                Storage.PlaylistRemoval? removed = null;
+                yield service.library.run ((r) => { removed = r.playlists.remove_for_undo (id, entry_id); }, cancel);
+                if (undo_banner != null && selected_playlist == id) {
+                    removed_entry = removed;
+                    undo_banner.title = _("Removed “%s” from playlist").printf (removed.title);
+                    undo_banner.revealed = true;
+                }
                 service.playlist_changed (mode, id);
             }
             catch (Error e) { report (e); }
@@ -1397,13 +1396,16 @@ namespace Anthology {
         }
 
         private async void undo_remove_entry () {
-            if (closing || removed_entry == null || removed_playlist == null) return;
-            var entry = removed_entry; string id = removed_playlist; int position = removed_position;
+            if (closing || removed_entry == null) return;
+            var entry = removed_entry;
+            string id = entry.playlist_id;
             requests++;
             try {
-                yield service.library.run ((r) => { r.playlists.restore_entry (id, entry, position); }, cancel);
-                removed_entry = null; removed_playlist = null;
-                if (undo_banner != null) undo_banner.revealed = false;
+                yield service.library.run ((r) => { r.playlists.restore_entry (entry); }, cancel);
+                if (removed_entry == entry) {
+                    removed_entry = null;
+                    if (undo_banner != null) undo_banner.revealed = false;
+                }
                 service.playlist_changed (mode, id);
                 if (service.downloads != null) service.downloads.refresh ();
             } catch (Error e) { report (e); }

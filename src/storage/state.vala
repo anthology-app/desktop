@@ -243,7 +243,7 @@ namespace Anthology.Storage {
             snapshot.seconds = remember ? input.seconds : 0;
             snapshot.shuffle = input.shuffle; snapshot.repeat_mode = input.repeat_mode;
             Rules.seconds (snapshot.seconds);
-            if (!(snapshot.repeat_mode in new string[] {"off", "all", "one"}) || snapshot.entries.length > 10000)
+            if (!(snapshot.repeat_mode in new string[] {"off", "all", "one"}) || snapshot.entries.length > QueueSnapshot.MAX_ENTRIES)
                 throw new StorageError.INVALID ("Invalid queue state");
             var ids = new HashTable<string, bool> (str_hash, str_equal);
             foreach (var entry in snapshot.entries) {

@@ -1,4 +1,46 @@
 namespace Anthology.Storage {
+    // A single Undo action owns detached metadata. Cache collection may run
+    // between removal and Undo, and sync permanently retires the old UUID.
+    public class PlaylistRemoval : Object {
+        public string playlist_id { get; private set; }
+        public string title { get { return media == null ? entry.title : media.title; } }
+        internal string replacement_id = Uuid.string_random ();
+        internal Entry entry;
+        internal Media? media;
+        internal Creator[] creators = {};
+
+        internal PlaylistRemoval (string playlist_id, Entry entry, CatalogRepository catalog) throws Error {
+            this.playlist_id = playlist_id;
+            this.entry = entry;
+            if (entry.media_id != null) {
+                media = catalog.get_media (entry.media_id);
+                creators = catalog.creators_for_media (entry.media_id);
+            }
+        }
+
+        internal Entry replacement (CatalogRepository catalog, string mode) throws Error {
+            string? media_id = null;
+            if (media != null) {
+                var current = catalog.find_media (media.service_id);
+                if (current == null) {
+                    bool music = mode == "music";
+                    current = catalog.save_media (media.service_id, (music ? media.music_kind : media.video_kind) ?? media.kind,
+                        media.title, media.duration, media.is_live, media.artwork_uri, media.view_count_text,
+                        media.published_text, media.published_at, music ? media.music_byline : media.video_byline, mode);
+                    foreach (var creator in creators) {
+                        var saved = catalog.creator_by_service (creator.service_id, creator.kind) ??
+                            catalog.save_creator (creator.service_id, creator.kind, creator.name, creator.artwork_uri);
+                        catalog.link_creator (current.id, saved.id);
+                    }
+                }
+                media_id = current.id;
+            }
+            var result = new Entry (media_id, entry.upstream_id, entry.unavailable, entry.title);
+            result.id = replacement_id;
+            return result;
+        }
+    }
+
     public class PlaylistRepository : Object {
         private Database db;
         private const string COLUMNS = "id,created_at,modified_at,revision,title,mode,source,service_id,snapshot_at,refresh_state";
@@ -123,7 +165,7 @@ namespace Anthology.Storage {
         public string[] append_many (string id, string[] media_ids) throws Error {
             require_local (id);
             int64 first = db.scalar ("SELECT COALESCE(MAX(ordinal)+1,0) FROM playlist_entries WHERE playlist_id=?", {id});
-            if (first + media_ids.length > 100000)
+            if (first + media_ids.length > QueueSnapshot.MAX_ENTRIES)
                 throw new StorageError.INVALID ("Playlist exceeds local entry limit");
             string[] ids = new string[media_ids.length];
             string now = Rules.now ();
@@ -143,25 +185,30 @@ namespace Anthology.Storage {
             return append_many (id, {media_id})[0];
         }
 
-        public void remove_entry (string id, string entry_id) throws Error {
+        public Entry remove_entry (string id, string entry_id) throws Error {
             require_local (id);
             Entry[] desired = {};
-            bool found = false;
+            Entry? removed = null;
             foreach (var entry in entries (id)) {
-                if (entry.id == entry_id) found = true;
+                if (entry.id == entry_id) removed = entry;
                 else desired += entry;
             }
-            if (!found) throw new StorageError.NOT_FOUND ("Playlist entry does not exist");
+            if (removed == null) throw new StorageError.NOT_FOUND ("Playlist entry does not exist");
             replace (id, desired);
+            return removed;
         }
 
-        public void restore_entry (string id, Entry removed, int position) throws Error {
+        public PlaylistRemoval remove_for_undo (string id, string entry_id) throws Error {
+            return new PlaylistRemoval (id, remove_entry (id, entry_id), new CatalogRepository (db));
+        }
+
+        public void restore_entry (PlaylistRemoval removal) throws Error {
+            string id = removal.playlist_id;
             require_local (id);
             var current = entries (id);
-            foreach (var entry in current) if (entry.id == removed.id) return;
-            if (removed.id == "" || db.scalar ("SELECT count(*) FROM playlist_entries WHERE id=?", {removed.id}) != 0)
-                throw new StorageError.INVALID ("Playlist occurrence identity is unavailable");
-            int target = int.max (0, int.min (position, current.length));
+            foreach (var entry in current) if (entry.id == removal.replacement_id) return;
+            var removed = removal.replacement (new CatalogRepository (db), get_playlist (id).mode);
+            int target = removal.entry.ordinal.clamp (0, current.length);
             Entry[] desired = {};
             for (int i = 0; i <= current.length; i++) {
                 if (i == target) desired += removed;
@@ -275,7 +322,7 @@ namespace Anthology.Storage {
         }
 
         private void replace (string id, Entry[] desired) throws Error {
-            if (desired.length > 100000) throw new StorageError.INVALID ("Playlist exceeds local entry limit");
+            if (desired.length > QueueSnapshot.MAX_ENTRIES) throw new StorageError.INVALID ("Playlist exceeds local entry limit");
             foreach (var entry in desired) {
                 Rules.text (entry.title);
                 if (entry.media_id == null && !entry.unavailable)

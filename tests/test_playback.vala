@@ -906,8 +906,91 @@ private async void sponsor_switch () throws Error {
     FileUtils.unlink (path); DirUtils.remove (dir);
 }
 
+private class OfflinePlayer : FakePlayer {
+    public string local_path = "";
+    public override void load_local (string path, bool paused = false) throws Error {
+        local_path = path;
+        load (new Json.Object (), paused);
+    }
+}
+
+private async void offline_music_video () throws Error {
+    string root = DirUtils.make_tmp ("anthology-mixed-playlist-XXXXXX");
+    string path = Path.build_filename (root, "library.sqlite3");
+    string audio = Path.build_filename (root, "audio.m4a");
+    FileUtils.set_contents (audio, "audio");
+    string fingerprint = Storage.FileSafety.fingerprint (audio);
+    var library = yield Storage.Library.open (path);
+    var provider = new FakeProvider ();
+    var backend = new OfflinePlayer ();
+    var coordinator = new PlaybackCoordinator (library, provider, backend);
+    yield coordinator.restore ();
+    MediaItem? item = null;
+    yield library.run ((r) => {
+        var media = LibraryService.save_item (r, new MediaItem ("aaaaaaaaaaa", "video", "Music video"), "music");
+        var list = r.playlists.create ("Videos", "music");
+        r.playlists.append (list.id, media.id);
+        r.downloads.save_plan (new Storage.DownloadPlan (list.id, "audio", 0, root));
+        var job = r.downloads.next_pending ();
+        r.downloads.transition (job.id, "running");
+        var file = r.downloads.register_file (media.id, "audio", 0, audio, 5, true);
+        r.downloads.set_fingerprint (file.id, fingerprint);
+        r.downloads.finish_job (job.id, file.id);
+        r.downloads.attach_owners (job.id, file.id);
+        assert (r.downloads.available_media ({media.id}, "audio", 0).contains (media.id));
+        item = LibraryService.load_item (r, r.catalog.get_media (media.id), "music");
+    });
+    yield coordinator.add (new MediaItem ("bbbbbbbbbbb", "video", "Previous"), "video", true);
+    assert (coordinator.loaded);
+    provider.fail = true;
+    int calls = provider.calls;
+    yield coordinator.play_collection ({item}, "music");
+    assert (coordinator.loaded && backend.local_path == audio && provider.calls == calls);
+    yield coordinator.close (); yield library.close ();
+    FileUtils.unlink (audio); FileUtils.unlink (path); DirUtils.remove (root);
+}
+
+private async void large_collection () throws Error {
+    string root = DirUtils.make_tmp ("anthology-large-playlist-XXXXXX");
+    string path = Path.build_filename (root, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var coordinator = new PlaybackCoordinator (library, new FakeProvider (), new FakePlayer ());
+    yield coordinator.restore ();
+    var items = new MediaItem[10001];
+    var repeated = new MediaItem ("aaaaaaaaaaa", "song", "Repeated song");
+    for (int i = 0; i < items.length; i++) items[i] = repeated;
+    foreach (bool shuffle in new bool[] {false, true}) {
+        yield coordinator.play_collection (items, "music", shuffle);
+        var queue = coordinator.music;
+        assert (coordinator.loaded && queue.tracks.length == items.length && queue.shuffle == shuffle);
+        assert (queue.tracks[0].entry.id != queue.tracks[10000].entry.id);
+        yield library.run_read ((r) => {
+            var saved = r.state.queue ("music");
+            assert (saved.entries.length == items.length && saved.current_entry == queue.current);
+        });
+    }
+    yield coordinator.close (); yield library.close ();
+    FileUtils.unlink (path); DirUtils.remove (root);
+}
+
 int main (string[] args) {
     Test.init (ref args);
+    Test.add_func ("/playback/offline-music-video", () => {
+        var loop = new MainLoop ();
+        offline_music_video.begin ((obj, res) => {
+            try { offline_music_video.end (res); } catch (Error e) { error ("%s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
+    Test.add_func ("/playback/large-collection", () => {
+        var loop = new MainLoop ();
+        large_collection.begin ((obj, res) => {
+            try { large_collection.end (res); } catch (Error e) { error ("%s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
     Test.add_func ("/playback/decoder-recovery", () => {
         var loop = new MainLoop ();
         decoder_recovery.begin ((obj, res) => {

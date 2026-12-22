@@ -92,7 +92,7 @@ New and existing servers without a saved access choice start in **Read Only**. A
 | Full Access | Adds library edits, download management and history |
 | Custom | Expand Permissions to grant each of the four capabilities independently |
 
-With Full Access, the client can search YouTube and YouTube Music, browse public collections and creators, control playback and radio, edit queues and playlists, manage likes and follows, read viewing and listening history, and manage downloads. Requests run through the desktop app's existing providers and library. Searches from MCP are excluded from search history. Downloads use the configured folders.
+With Full Access, the client can search YouTube and YouTube Music, browse public collections and creators, control playback and radio, edit queues and playlists, manage likes and follows, read viewing and listening history, and manage downloads. Requests run through the desktop app's existing providers and library. Searches from MCP are excluded from search history. Downloads use the configured folders. `list_downloads` reads directly from the library and returns `next_offset` while more jobs remain, regardless of which rows the desktop has loaded.
 
 For requests such as “play French rap,” use `play_personalized`. Anthology looks for a relevant liked, saved, or repeatedly played song. If it checks YouTube Music search, it also requires local taste evidence before choosing a result. A weak match returns `needs_seed`. Ask for a favorite artist or song and pass an approved song as `seed_id`. Once a song starts, related picks load in the background. `recommend_music` previews picks with reasons, and `music_feedback` dismisses a song or hides a specific artist. Pausing playback history excludes history from this ranking. Ranking uses the local library, and remote related lookups receive one public seed ID.
 
@@ -153,7 +153,9 @@ The application check uses temporary state for browsing, playback, and restart/r
 
 ## Loading and refreshes
 
-Followed Artists and Subscriptions show the local creator strip before loading songs or uploads. A category switch retains one model per nonempty library category, up to 500 results and 1,000 creators per model. The pane restores the filter, sort and scroll position while it checks the latest data. A targeted change can discard a saved model. Playlists fetch 100 matching playable entries at a time. Filtering, Play and Shuffle still cover the whole playlist.
+Followed Artists and Subscriptions show the local creator strip before loading songs or uploads. A category switch retains one model per nonempty library category, up to 500 results and 1,000 creators per model. The pane restores the filter, sort and scroll position while it checks the latest data. A targeted change can discard a saved model. Playlists fetch 100 matching playable entries at a time. Filtering, Play and Shuffle still cover the whole playlist. Queues and playlists share a limit of 100,000 entries.
+
+Undo keeps a temporary copy of the removed track’s metadata and artist credits while the playlist is open. The restored occurrence gets a fresh UUID because sync permanently retires deleted occurrence IDs. Other copies of the same track retain their identities.
 
 The desktop stores up to 32 normalized first pages for artists, albums, channels and public playlists in the local library, each limited to 128 KiB. Public playlist pages expire after five minutes and other detail pages after 30 minutes. Reading a page does not extend its lifetime. Clear the metadata cache to delete the snapshots. They are excluded from backup and sync. Searches, comments, related items, subsequent page requests and playback resolutions are excluded from this persistent cache.
 
@@ -181,7 +183,11 @@ Live YouTube suggestions are off by default. Enabling them sends partial queries
 
 The main menu’s Help dialog (F1) covers playback setup, browsing, downloads, privacy, Android sync, MCP clients, and keyboard shortcuts. The welcome screen offers **Set Up Playback** and **Do This Later**. The first playback or download that needs yt-dlp sets it up after a skip. Open **Take the Tour** in Help to revisit the guide. The Wayland fixtures cover Help in light and dark layouts and exercise skipping, cancellation, and retry in playback setup.
 
-**Offline** is available in Video and Music. **Downloads** lists saved audio and video files and supports filtering the whole collection by job state. **Cached Songs** lists temporary copies that may be removed by the cache when space is needed.
+**Offline** is available in Video and Music. **Downloads** lists saved audio and video files and supports filtering the whole collection by job state. **Cached Songs** lists temporary copies that may be removed by the cache when space is needed. A stream that has yet to save its first audio block uses no cache slot.
+
+**Download Playlist** checks existing copies and retries missing or failed jobs, including jobs shared with other playlists. Changing the format or quality keeps the previous copy of each track until the replacement succeeds. This can require temporary space for both copies. Shared and individually saved files keep their own owners.
+
+Music videos in the Music section prefer an eligible video download and can play a saved audio-only copy when no suitable video is available. Explicit selections in Downloads still use the selected file. If a folder move is interrupted, the next folder change includes files already moved by Anthology.
 
 Library destinations without a saved view show placeholders until local results arrive. Placeholders pulse while visible and stay still when system animations are disabled. Playlist imports show track placeholders after 180 ms if the list is empty. Refreshes keep existing rows visible. Library and Downloads show a delayed progress indicator for slower reads and paging.
 

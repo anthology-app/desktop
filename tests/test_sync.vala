@@ -31,6 +31,29 @@ private class SyncFixture : Object {
     }
 }
 
+private void test_playlist_undo_sync () throws Error {
+    var a = new SyncFixture ();
+    var b = new SyncFixture ();
+    string list = "", original = "";
+    PlaylistRemoval? removed = null;
+    a.run ((r) => {
+        list = r.playlists.create ("Undo", "music").id;
+        original = r.playlists.append (list, r.catalog.save_media ("aaaaaaaaaaa", "song", "A").id);
+    });
+    b.receive (a.ops ());
+    a.run ((r) => { removed = r.playlists.remove_for_undo (list, original); });
+    b.receive (a.ops ());
+    assert (b.r.playlists.entries (list).length == 0);
+    a.run ((r) => { r.playlists.restore_entry (removed); });
+    b.receive (a.ops ());
+    assert (b.r.playlists.entries (list).length == 1 && b.r.playlists.entries (list)[0].id != original);
+    b.run ((r) => { r.playlists.append (list, r.catalog.save_media ("bbbbbbbbbbb", "song", "B").id); });
+    a.receive (b.ops ());
+    var entries = a.r.playlists.entries (list);
+    assert (entries.length == 2 && entries[0].id == b.r.playlists.entries (list)[0].id);
+    a.cleanup (); b.cleanup ();
+}
+
 private void test_catalog_refresh_churn () throws Error {
     var source = new SyncFixture (); var target = new SyncFixture ();
     string artwork = "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg";
@@ -825,6 +848,7 @@ int main (string[] args) {
     Test.add_func ("/sync/progress-does-not-republish-metadata", () => { check (test_progress_does_not_republish_metadata); });
     Test.add_func ("/sync/epoch-invalidates-pending-cursors", () => { check (test_epoch_invalidates_pending_cursors); });
     Test.add_func ("/sync/batched-retry-and-device-acknowledgements", () => { check (test_batched_retry_and_device_acknowledgements); });
+    Test.add_func ("/sync/playlist-undo", () => { check (test_playlist_undo_sync); });
     Test.add_func ("/sync/catalog-refresh-churn", () => { check (test_catalog_refresh_churn); });
     Test.add_func ("/sync/catalog-publication-updates", () => { check (test_catalog_publication_updates); });
     Test.add_func ("/sync/deferred-browsing-catalog", () => { check (test_deferred_browsing_catalog); });

@@ -250,7 +250,7 @@ private async void exercise () throws Error {
     assert (find_card (source, video.id) == null);
     var undo = button (source, "Undo"); assert (undo != null && undo.get_mapped ()); undo.clicked ();
     yield wait_pane (source);
-    yield library.run ((r) => { assert (r.playlists.entries (local_id)[0].id == occurrence); });
+    yield library.run ((r) => { assert (r.playlists.entries (local_id)[0].id != occurrence); });
     assert (find_card (source, video.id) != null);
     var menu = playlist_menu (source); assert (menu != null); menu.popup (); yield wait_pane (source);
     var delete = button (menu.popover, "Delete Playlist…"); assert (delete != null); delete.clicked ();

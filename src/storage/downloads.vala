@@ -56,9 +56,10 @@ namespace Anthology.Storage {
             return result;
         }
 
-        public DownloadListEntry[] page (int limit, Job? after = null, DownloadFilter filter = DownloadFilter.ALL) throws Error {
+        public DownloadListEntry[] page (int limit, Job? after = null, DownloadFilter filter = DownloadFilter.ALL, int offset = 0) throws Error {
             string state = "";
             switch (filter) {
+                case DownloadFilter.ALL: break;
                 case DownloadFilter.ACTIVE: state = "AND j.state IN ('pending','running') "; break;
                 case DownloadFilter.ATTENTION: state = "AND j.state IN ('cancelled','failed','interrupted') "; break;
                 case DownloadFilter.READY: state = "AND j.state='completed' "; break;
@@ -66,12 +67,13 @@ namespace Anthology.Storage {
             string cursor = after == null ? "" : "AND (j.created_at,j.id)>(CAST(? AS INTEGER),?) ";
             string?[] args = after == null ? new string?[] {limit.to_string ()} :
                 new string?[] {after.created_at.to_string (), after.id, limit.to_string ()};
+            args += offset.to_string ();
             var rows = db.prepare ("SELECT " + JOB_COLUMNS + ",m.title,EXISTS(" +
                 "SELECT 1 FROM download_requests individual WHERE individual.job_id=j.id AND individual.playlist_id IS NULL)," +
                 ARTWORK_COLUMNS + " FROM download_jobs j JOIN media m ON m.id=j.media_id " +
                 "LEFT JOIN download_files f ON f.id=j.file_id AND j.state='completed' " +
                 "WHERE " + VISIBLE_JOB + " " + state + cursor +
-                "ORDER BY j.created_at,j.id LIMIT ?", args);
+                "ORDER BY j.created_at,j.id LIMIT ? OFFSET ?", args);
             DownloadListEntry[] result = {};
             while (db.next (rows)) result += new DownloadListEntry (rows);
             return result;
@@ -303,6 +305,20 @@ namespace Anthology.Storage {
                 {path, fingerprint, Rules.now (), id});
         }
 
+        // A cancelled move may already have committed some file paths while
+        // the jobs still point to the last successfully configured folder.
+        public StoredFile[] relocation_files (string variant, string previous) throws Error {
+            var rows = db.prepare ("SELECT " + FILE_COLUMNS + ",id IN (SELECT file_id FROM download_jobs " +
+                "WHERE destination=? AND file_id IS NOT NULL) FROM download_files WHERE variant=? AND anthology_owned=1 " +
+                "AND fingerprint IS NOT NULL", {previous, variant});
+            StoredFile[] result = {};
+            while (db.next (rows)) {
+                var file = new StoredFile (rows);
+                if (rows.column_int (11) != 0 || Path.get_dirname (file.path) == previous) result += file;
+            }
+            return result;
+        }
+
         public void relocate_destination (string variant, string previous, string destination) throws Error {
             validate_variant (variant, 0);
             db.write ("UPDATE download_jobs SET destination=? WHERE variant=? AND destination=?", {destination, variant, previous});
@@ -367,6 +383,29 @@ namespace Anthology.Storage {
         public void attach_owners (string id, string file_id) throws Error {
             var rows = db.prepare ("SELECT playlist_id FROM download_requests WHERE job_id=?", {id});
             while (db.next (rows)) add_owner (file_id, rows.column_text (0));
+
+            // Transfer only this item's playlist ownership on successful
+            // publication. Do not rescan every plan after each replacement.
+            var old = db.prepare ("""
+                SELECT prior.id,prior.file_id,q.playlist_id FROM download_jobs current
+                JOIN download_requests q ON q.job_id=current.id
+                JOIN playlist_downloads plan ON plan.playlist_id=q.playlist_id
+                    AND plan.variant=current.variant AND plan.quality=current.quality
+                JOIN playlists p ON p.id=q.playlist_id
+                JOIN download_jobs prior ON prior.media_id=current.media_id AND prior.file_id<>current.file_id
+                JOIN download_requests previous ON previous.job_id=prior.id AND previous.playlist_id=p.id
+                WHERE current.id=? AND current.file_id=? AND (p.source='local' OR p.refresh_state='ok')
+                    AND NOT EXISTS(SELECT 1 FROM playlist_entries WHERE playlist_id=p.id
+                        AND (media_id IS NULL OR (media_id=current.media_id AND unavailable=1)))
+                """, {id, file_id});
+            string[] jobs = {}, files = {}, playlists = {};
+            while (db.next (old)) {
+                jobs += old.column_text (0); files += old.column_text (1); playlists += old.column_text (2);
+            }
+            for (int i = 0; i < jobs.length; i++) {
+                db.write ("DELETE FROM download_requests WHERE job_id=? AND playlist_id=?", {jobs[i], playlists[i]});
+                db.write ("DELETE FROM download_owners WHERE file_id=? AND kind='playlist' AND playlist_id=?", {files[i], playlists[i]});
+            }
         }
 
         public void release_individual (string id) throws Error {
@@ -393,14 +432,17 @@ namespace Anthology.Storage {
                 """,
                 {plan.playlist_id, plan.variant, plan.quality.to_string (), plan.destination});
             if (playlist.is_mirror && playlist.refresh_state != "ok") return;
-            // Renew pending or failed requests from playable entries while keeping existing file owners.
-            db.write ("""
-                DELETE FROM download_requests WHERE playlist_id=? AND job_id IN (
-                    SELECT j.id FROM download_jobs j JOIN playlist_entries e ON e.media_id=j.media_id
-                    WHERE e.playlist_id=? AND e.unavailable=0 AND j.variant=? AND j.quality=?
-                        AND j.file_id IS NULL AND j.state<>'running')
-                """, {plan.playlist_id, plan.playlist_id, plan.variant, plan.quality.to_string ()});
-            reconcile_plan (plan, playlist);
+            reconcile_plan (plan, playlist, true);
+        }
+
+        // Only inspect completed copies that this explicit request could reuse.
+        public StoredFile[] plan_files (DownloadPlan plan) throws Error {
+            var rows = db.prepare ("SELECT " + FILE_COLUMNS + " FROM download_files WHERE variant=? AND quality=? " +
+                "AND media_id IN (SELECT media_id FROM playlist_entries WHERE playlist_id=? AND unavailable=0)",
+                {plan.variant, plan.quality.to_string (), plan.playlist_id});
+            StoredFile[] result = {};
+            while (db.next (rows)) result += new StoredFile (rows);
+            return result;
         }
 
         public bool has_playlist_downloads (string playlist_id) throws Error {
@@ -424,9 +466,10 @@ namespace Anthology.Storage {
             }
         }
 
-        private void reconcile_plan (DownloadPlan plan, Playlist playlist) throws Error {
+        private void reconcile_plan (DownloadPlan plan, Playlist playlist, bool explicit_retry = false) throws Error {
             // Find only new intents or missing file owners. Existing requests
-            // retain cancelled/failed state and need no per-entry writes.
+            // retain cancelled/failed state until an explicit playlist request.
+            // A shared request may still have other owners when retried.
             var additions = db.prepare ("""
                 SELECT e.media_id FROM playlist_entries e JOIN media m ON m.id=e.media_id
                 LEFT JOIN download_jobs j ON j.id=(
@@ -434,25 +477,32 @@ namespace Anthology.Storage {
                     WHERE candidate.media_id=e.media_id AND candidate.variant=? AND candidate.quality=?
                     AND candidate.destination<>'' ORDER BY candidate.created_at,candidate.id LIMIT 1)
                 WHERE e.playlist_id=? AND e.unavailable=0 AND m.is_live=0 AND (
-                    NOT EXISTS(SELECT 1 FROM download_requests q WHERE q.job_id=j.id AND q.playlist_id=e.playlist_id)
+                    (CAST(? AS INTEGER)=1 AND j.state IN ('failed','interrupted','cancelled'))
+                    OR NOT EXISTS(SELECT 1 FROM download_requests q WHERE q.job_id=j.id AND q.playlist_id=e.playlist_id)
                     OR (j.file_id IS NOT NULL AND NOT EXISTS(
                         SELECT 1 FROM download_owners o WHERE o.file_id=j.file_id AND o.playlist_id=e.playlist_id AND o.kind='playlist')))
                 GROUP BY e.media_id ORDER BY MIN(e.ordinal)
-                """, {plan.variant, plan.quality.to_string (), playlist.id});
+                """, {plan.variant, plan.quality.to_string (), playlist.id, explicit_retry ? "1" : "0"});
             string[] missing = {};
             while (db.next (additions)) missing += additions.column_text (0);
-            foreach (string media_id in missing) request (media_id, plan.variant, plan.quality, plan.destination, playlist.id);
+            foreach (string media_id in missing) request (media_id, plan.variant, plan.quality, plan.destination, playlist.id, explicit_retry);
             // Without an occurrence identity an unavailable row could be any old
             // item. Download additions, but conservatively retain existing files.
             if (db.scalar ("SELECT EXISTS(SELECT 1 FROM playlist_entries WHERE playlist_id=? AND media_id IS NULL)", {playlist.id}) != 0)
                 return;
-            // An identified unavailable occurrence still retains its request.
+            // A replacement must be published before we release the last good
+            // copy. Keep it across failure, cancellation and process restarts.
+            // Identified unavailable occurrences also retain their requests.
             db.write ("""
                 DELETE FROM download_requests WHERE playlist_id=? AND NOT EXISTS(
                     SELECT 1 FROM download_jobs j JOIN playlist_entries e ON e.media_id=j.media_id
                     WHERE j.id=download_requests.job_id AND e.playlist_id=download_requests.playlist_id
-                        AND (e.unavailable=1 OR (j.variant=? AND j.quality=?)))
-                """, {playlist.id, plan.variant, plan.quality.to_string ()});
+                        AND (e.unavailable=1 OR (j.variant=? AND j.quality=?) OR
+                            (j.file_id IS NOT NULL AND EXISTS(
+                                SELECT 1 FROM download_jobs replacement JOIN download_requests q ON q.job_id=replacement.id
+                                WHERE q.playlist_id=e.playlist_id AND replacement.media_id=e.media_id
+                                    AND replacement.variant=? AND replacement.quality=? AND replacement.file_id IS NULL))))
+                """, {playlist.id, plan.variant, plan.quality.to_string (), plan.variant, plan.quality.to_string ()});
             // Release files only when the corresponding desired request has gone.
             db.write ("""
                 DELETE FROM download_owners WHERE playlist_id=? AND file_id NOT IN

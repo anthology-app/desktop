@@ -137,6 +137,12 @@ ANTHOLOGY_HEADLESS_GPU=1 bash packaging/ci/wayland.sh env GSK_RENDERER=vulkan "$
 - **Throttling and SVG.** Reopening the mini-player popup reached Wayland `show_popup`, `gdk_surface_thaw_updates`, `gdk_frame_clock_start` and the throttling check during preparation. Search toggle showed [gtk_svg_advance](https://github.com/GNOME/gtk/blob/4.24.2/gtk/svg/gtksvg.c#L2422) receiving an earlier time by 26 µs during frame-clock update. Neither exact warning was isolated to an independent component. Weston 16.0.93 headless kiosk lacked a usable seat for the menu test and exited with a broken display connection in the standalone timing check. This is an inconclusive comparison. Private XWayland produced a different warning in the standalone probe, `gdk_frame_timings_submitted() called on submitted frame`.
 - **Text.** The older UTF-8 trace reached Pango via a label and AdwBanner before the saved title lifetime correction in `d3cad65`. It did not recur. The earlier warning cannot be conclusively attributed.
 
+### Search popup timing on headless Wayland
+
+The [Wayland job for PR #6](https://github.com/anthology-app/desktop/actions/runs/50970837786/job/157357616396) aborted in `test-search-ui` on GTK 4.24.2. GDK reported two presentation times 16.155 ms apart for the same frame. The [standalone timing trace](gtk-traces.md#duplicate-presentation-feedback) shows one feedback path. Disabling `wp_presentation` alone still reproduced the warning locally. The Wayland trace showed frame callbacks for the window and popup arriving together immediately before the warning.
+
+The search fixture disables GTK animations and cursor blinking to avoid ongoing entry redraws while the popup maps. It keeps native popups, Wayland presentation feedback, fatal warnings and the keyboard checks in both themes. The settings are local to the test process. To repeat the case, run `bash packaging/ci/wayland.sh meson test -C build-ui --repeat=10 'search suggestions keyboard navigation and privacy settings' --print-errorlogs`.
+
 ### Search scroll restoration
 
 The stack-transition wait alone did not fix the intermittent Back failure.

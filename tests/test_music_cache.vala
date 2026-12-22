@@ -397,6 +397,16 @@ private async void song_limits () throws Error {
     string uri = yield cache.stream_uri (first, alternate);
     yield read_at (cache, uri, fixture, 0, fixture.audio.length); cache.release_uri (uri);
     assert ((yield cache.usage ()).songs == 2);
+    // A failed first range for a third song must not evict either good song.
+    fixture.mode = "offline";
+    int64 before = (yield cache.usage ()).bytes;
+    uri = yield cache.stream_uri (third, fixture.resolution (third.id));
+    try { yield read_at (cache, uri, fixture, 0, 32); assert_not_reached (); }
+    catch (IOError.INVALID_DATA expected) {}
+    cache.release_uri (uri);
+    yield cache.configure (true, 2);
+    assert ((yield cache.usage ()).bytes == before && (yield cache.songs ()).length == 2);
+    fixture.mode = "ok";
     // A larger third song still occupies exactly one slot. The recently reused
     // first song survives while the older second song is removed.
     fixture.audio = new uint8[MusicCache.BLOCK_BYTES * 6 + 10];

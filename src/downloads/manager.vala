@@ -300,15 +300,25 @@ namespace Anthology {
                 deletion_attempts.remove_all ();
                 Storage.StoredFile[] files = {};
                 yield Storage.FileSafety.run (() => { Storage.FileSafety.directory_identity (destination); }, bulk_cancel);
-                yield library.run ((r) => { files = r.downloads.files (); }, bulk_cancel);
+                yield library.run_read ((r) => { files = r.downloads.relocation_files (variant, previous); }, bulk_cancel);
                 operation_progress ("move", 0, files.length);
                 for (int i = 0; i < files.length; i++) {
                     bulk_cancel.set_error_if_cancelled ();
                     var file = files[i];
-                    if (file.variant == variant && file.anthology_owned && file.fingerprint != null && Path.get_dirname (file.path) == previous) {
+                    if (Path.get_dirname (file.path) != destination) {
                         if (yield verify_snapshot (library, file, bulk_cancel)) {
-                            string target = Path.build_filename (destination, Uuid.string_random () + "-" + Path.get_basename (file.path));
-                            string fingerprint = yield Storage.FileSafety.copy_async (file.path, target, file.fingerprint, bulk_cancel);
+                            // Published names already contain a unique job ID. Keep the
+                            // basename stable across moves and never overwrite a collision.
+                            string name = Path.get_basename (file.path);
+                            string target = Path.build_filename (destination, name);
+                            string fingerprint;
+                            try { fingerprint = yield Storage.FileSafety.copy_async (file.path, target, file.fingerprint, bulk_cancel); }
+                            catch (IOError.EXISTS e) {
+                                int dot = name.last_index_of_char ('.');
+                                string suffix = dot >= 0 && name.length - dot <= 16 ? name.substring (dot) : "";
+                                target = Path.build_filename (destination, Uuid.string_random () + suffix);
+                                fingerprint = yield Storage.FileSafety.copy_async (file.path, target, file.fingerprint, bulk_cancel);
+                            }
                             bool relocated = false;
                             // A completed copy is committed even if cancellation arrives
                             // now; otherwise it would be an untracked, safe extra copy.
@@ -362,9 +372,17 @@ namespace Anthology {
             if (relocating) throw new IOError.BUSY ("Download folders are changing");
             operations++;
             try {
-                yield library.run ((r) => {
-                    r.downloads.save_plan (new Storage.DownloadPlan (id, variant, quality, destination == directory ? destination_for (variant) : destination));
-                }, token);
+                var plan = new Storage.DownloadPlan (id, variant, quality, destination == directory ? destination_for (variant) : destination);
+                var cancel = token ?? lifetime;
+                Storage.StoredFile[] files = {};
+                yield library.run_read ((r) => { files = r.downloads.plan_files (plan); }, cancel, "downloads-list");
+                foreach (var file in files) {
+                    lifetime.set_error_if_cancelled ();
+                    yield verify_snapshot (library, file, cancel, true);
+                }
+                if (relocating || closing) throw new IOError.BUSY ("Downloads are busy");
+                if (destination == directory) plan.destination = destination_for (variant);
+                yield library.run ((r) => { r.downloads.save_plan (plan); }, cancel);
                 refresh ();
             } finally { operations--; }
         }
@@ -678,7 +696,8 @@ namespace Anthology {
                     r.downloads.transition (job.id, "running");
                     started = true;
                     if (candidate != null && r.downloads.current_file (candidate)) {
-                        r.downloads.finish_job (job.id, candidate.id); r.downloads.attach_owners (job.id, candidate.id); reused = true;
+                        r.downloads.finish_job (job.id, candidate.id); r.downloads.attach_owners (job.id, candidate.id);
+                        reused = true;
                     }
                 }, active_cancel, "downloads");
                 if (!started || reused) return;
@@ -711,7 +730,9 @@ namespace Anthology {
                 if ((yield Storage.FileSafety.fingerprint_async (target, active_cancel)) != fingerprint)
                     throw new IOError.INVALID_DATA ("Published file changed");
                 Storage.StoredFile? saved = null;
-                yield library.run ((r) => { saved = finish (r, r.downloads.job (job.id), info.get_size ()); });
+                yield library.run ((r) => {
+                    saved = finish (r, r.downloads.job (job.id), info.get_size ());
+                });
                 if (tracking_artwork && !closing && ArtworkCache.disk_limit_images > 0 && saved != null) {
                     var item = new MediaItem.from_media (media, job.variant == "audio" ? "music" : "video");
                     item.kind = job.variant == "audio" ? "song" : "video";
