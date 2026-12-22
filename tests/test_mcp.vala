@@ -173,6 +173,20 @@ private async void exercise (string executable, string directory) throws Error {
     var malformed = yield client.receive ();
     assert (malformed.get_object_member ("error").get_int_member ("code") == -32700);
     yield client.initialize ();
+    // MCP pagination does not depend on which rows the desktop has loaded.
+    yield library.run ((r) => {
+        for (int i = 0; i < 55; i++) {
+            var media = r.catalog.save_media ("%011d".printf (i), "song", "Download page");
+            var job = r.downloads.request (media.id, "audio", 0, directory);
+            r.downloads.transition (job.id, "cancelled");
+        }
+    });
+    var first_jobs = yield client.tool ("list_downloads", """{"limit":50}""");
+    assert (first_jobs.get_array_member ("items").get_length () == 50 && first_jobs.get_int_member ("next_offset") == 50);
+    var last_jobs = yield client.tool ("list_downloads", """{"limit":50,"offset":50}""");
+    assert (last_jobs.get_array_member ("items").get_length () == 5 && !last_jobs.has_member ("next_offset"));
+    assert (downloads.rows.length == 0);
+    yield library.run ((r) => { foreach (var job in r.downloads.jobs ()) r.downloads.release_individual (job.id); });
     var tools = yield client.request ("tools/list");
     assert (tools.get_object_member ("result").get_array_member ("tools").get_length () == 22);
     var failure = yield client.request ("tools/call", """{"name":"search","arguments":{"query":"provider error"}}""");
