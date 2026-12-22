@@ -150,6 +150,9 @@ private async void exercise () throws Error {
         assert (!contains_label (group, "fixture-private"));
     }
     yield library.close ();
+    var unavailable = new NetworkPreferencesGroup (library);
+    yield delay ();
+    assert (!unavailable.sensitive && contains_label (unavailable, "Network settings could not be loaded"));
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
     assert (DirUtils.remove (directory) == 0);
 }

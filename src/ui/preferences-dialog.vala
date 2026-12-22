@@ -53,6 +53,7 @@ namespace Anthology {
         private Adw.ActionRow metadata_row;
         private int saved_artwork_size = 256;
         private int saved_metadata_size = 512;
+        private bool history_and_cache_loaded;
         private bool updating;
         private SyncPreferencesPage? sync_page;
         private bool stopping;
@@ -361,13 +362,15 @@ namespace Anthology {
         }
 
         private async void save_video_previews () {
-            video_previews.sensitive = false;
+            lock_controls (true);
             bool enabled = video_previews.active;
             try {
                 yield coordinator.library.run ((r) => { r.state.set_setting ("video_previews", enabled ? "true" : "false"); }, cancel);
                 HoverPreviews.get_default ().enabled = enabled;
-            } catch (Error e) { updating = true; video_previews.active = HoverPreviews.get_default ().enabled; updating = false; }
-            finally { video_previews.sensitive = true; }
+            } catch (Error e) {
+                updating = true; video_previews.active = HoverPreviews.get_default ().enabled; updating = false;
+                if (!stopping) add_toast (new Adw.Toast (_("Could not save video preview preference")));
+            } finally { lock_controls (false); }
         }
 
         private async void refresh_music_usage () {
@@ -540,8 +543,9 @@ namespace Anthology {
             working = value;
             can_close = !value;
             music_cache_group.sensitive = !value;
-            hardware_decoding.sensitive = backup_row.sensitive = !value;
-            memory_group.sensitive = community_group.sensitive = playback_group.sensitive = history_group.sensitive = downloads_group.sensitive = cache_group.sensitive = !value;
+            video_previews.sensitive = hardware_decoding.sensitive = backup_row.sensitive = !value;
+            history_group.sensitive = cache_group.sensitive = history_and_cache_loaded && !value;
+            memory_group.sensitive = community_group.sensitive = playback_group.sensitive = downloads_group.sensitive = !value;
             reset_row.sensitive = !value && coordinator.recommendations != null;
         }
 
@@ -556,8 +560,12 @@ namespace Anthology {
                 });
                 updating = true; history_paused.active = paused;
                 artwork_size.value = saved_artwork_size; metadata_size.value = saved_metadata_size; updating = false;
+                history_and_cache_loaded = true;
                 yield refresh_cache_usage ();
-            } catch (Error e) { add_toast (new Adw.Toast (_("Could not load history preferences"))); }
+            } catch (Error e) {
+                add_toast (new Adw.Toast (history_and_cache_loaded ? _("Could not load cache usage") :
+                    _("Could not load history and cache preferences")));
+            }
             finally { lock_controls (false); }
         }
 
@@ -634,13 +642,14 @@ namespace Anthology {
                 // A not-yet-used default folder may not exist. Portals ignore
                 // nonexistent initial folders and open an unrelated location.
                 yield Storage.FileSafety.run (() => {
-                    if (DirUtils.create_with_parents (current_folder, 0700) != 0)
-                        throw new IOError.PERMISSION_DENIED ("Cannot create download folder");
-                    Storage.FileSafety.directory_identity (current_folder);
+                    // An unavailable old location must not prevent choosing a replacement.
+                    if (DirUtils.create_with_parents (current_folder, 0700) != 0) return;
+                    try { Storage.FileSafety.directory_identity (current_folder); }
+                    catch (Error ignored) { return; }
                     initial_folder = File.new_for_path (current_folder);
                 }, cancel);
                 if (stopping) return;
-                chooser.initial_folder = initial_folder;
+                if (initial_folder != null) chooser.initial_folder = initial_folder;
                 var selected = yield chooser.select_folder (get_root () as Gtk.Window, cancel);
                 string? path = yield Storage.FileSafety.path_async (selected, cancel);
                 if (path == null || stopping || path == downloads.destination_for (variant)) return;

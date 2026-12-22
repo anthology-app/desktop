@@ -3736,7 +3736,17 @@ private async void exercise_history_preferences (Adw.Application app) throws Err
         assert (((Adw.PreferencesGroup) plays.get_ancestor (typeof (Adw.PreferencesGroup))).title == "Plays");
         assert (((Adw.PreferencesGroup) searches.get_ancestor (typeof (Adw.PreferencesGroup))).title == "Search");
         assert (plays.active && searches.active && !live.active);
-        assert (plays.grab_focus ()); plays.active = false; yield wait_preferences (dialog);
+        var previews = find_action_row (dialog, "Video Previews") as Adw.SwitchRow;
+        assert (previews != null && previews.is_sensitive ());
+        assert (plays.grab_focus ()); plays.active = false;
+        assert (!previews.is_sensitive ());
+        yield wait_preferences (dialog);
+        assert (previews.is_sensitive ());
+        bool enabled = !previews.active;
+        previews.active = enabled;
+        yield wait_preferences (dialog);
+        assert (HoverPreviews.get_default ().enabled == enabled);
+        yield library.run ((r) => { assert (r.state.setting ("video_previews") == (enabled ? "true" : "false")); });
         assert (searches.active);
         yield library.run ((r) => { assert (!r.activity.history_paused () && r.search.history_paused ()); });
         assert (searches.grab_focus ()); searches.active = false;
