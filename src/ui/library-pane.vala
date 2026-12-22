@@ -97,6 +97,7 @@ namespace Anthology {
         private bool playlist_reading;
         private string playlist_filter = "";
         private Gtk.Label status;
+        private LoadingIndicator query_indicator;
         private Gtk.Box playlist_actions;
         private Gtk.Button refresh;
         private Gtk.Box cached_actions;
@@ -128,6 +129,7 @@ namespace Anthology {
         public uint bound_result_count { get { return results == null ? 0 : results.bound_count; } }
         private Gtk.Label? playlist_status;
         private LoadingIndicator? playlist_loading;
+        private MediaSkeletons? playlist_placeholders;
         private Gtk.Button? playlist_retry;
         private Adw.NavigationPage? playlist_page;
         private Adw.Banner? undo_banner;
@@ -154,6 +156,8 @@ namespace Anthology {
             next_creator = BrowsePane.icon_button ("go-next-symbolic", _("Next Creators"));
             previous_creator.clicked.connect (() => { move_creators (-1); }); next_creator.clicked.connect (() => { move_creators (1); });
             creator_controls.append (previous_creator); creator_controls.append (next_creator); bar.add_action (creator_controls);
+            query_indicator = new LoadingIndicator (_("Refreshing saved content…"));
+            bar.add_action (query_indicator);
             refresh = BrowsePane.icon_button ("view-refresh-symbolic", _("Refresh Saved Content"));
             refresh.valign = Gtk.Align.CENTER;
             refresh.clicked.connect (() => { status.label = _("Refreshing saved content…"); service.refresh.begin (true); });
@@ -255,7 +259,7 @@ namespace Anthology {
                     if (playlist_loading != null) playlist_loading.loading = false;
                     playlist_cancel.cancel (); play_cancel.cancel (); playlist_generation++;
                     playlist_search = null; selected_playlist = null; entry_rows = null;
-                    playlist_status = null; playlist_loading = null; playlist_retry = null;
+                    playlist_status = null; playlist_loading = null; playlist_retry = null; playlist_placeholders = null;
                     playlist_page = null; playlist_header = null;
                     playlist_play = null; playlist_shuffle = null; playlist_more = playlist_reading = false;
                     undo_banner = null; removed_entry = null; removed_playlist = null;
@@ -593,12 +597,15 @@ namespace Anthology {
             query_loading = true;
             dirty = false;
             requests++;
-            if (results == null) status.label = _("Loading library…");
+            scroll.update_state (Gtk.AccessibleState.BUSY, true, -1);
             uint selected = category;
             string query = local_search.text.strip ();
             requested_query = query;
             string sort = sort_name ();
             retain = retain && results != null && selected == rendered_category && query == rendered_query && sort == rendered_sort;
+            query_indicator.text = more ? _("Loading more…") : _("Refreshing saved content…");
+            query_indicator.loading = more || retain;
+            if (retain || more) status.label = "";
             if (!more && !retain) {
                 // A category owns its content from the moment it is selected.
                 // Never leave Liked/History rows under a Subscriptions heading.
@@ -775,11 +782,18 @@ namespace Anthology {
                 // Missing blocks emit changed(), reconciling the visible list.
                 if (selected == 4 && music_cache != null && !more && !retain)
                     verify_inventory.begin (music_cache);
-            } catch (Error e) { if (serial == generation && !(e is IOError.CANCELLED)) report (e); }
+            } catch (Error e) {
+                if (serial == generation && !(e is IOError.CANCELLED)) {
+                    if (results == null) scroll.child = null;
+                    report (e);
+                }
+            }
             finally {
                 requests--;
                 if (serial == generation) {
                     query_loading = false;
+                    query_indicator.loading = false;
+                    scroll.update_state (Gtk.AccessibleState.BUSY, false, -1);
                     // Provider refreshes can finish one channel at a time.
                     // Finish the accepted read before reconciling newer data.
                     if (dirty && !closing && get_mapped ()) reload.begin (false, true);
@@ -1109,7 +1123,14 @@ namespace Anthology {
                 if (playlist_more && !playlist_reading && adjustment.upper - adjustment.value - adjustment.page_size < 320)
                     load_playlist.begin (playlist.id, entries, description, true);
             });
-            box.append (scroll);
+            var tracks = new Gtk.Overlay ();
+            tracks.child = scroll;
+            playlist_placeholders = new MediaSkeletons (true, 6, false, true);
+            playlist_placeholders.visible = false;
+            tracks.add_overlay (playlist_placeholders);
+            tracks.set_clip_overlay (playlist_placeholders, true);
+            playlist_loading.notify["visible"].connect (update_playlist_placeholders);
+            box.append (tracks);
             playlist_page = new Adw.NavigationPage (box, playlist.title);
             playlist_page.map.connect (() => {
                 if (playlist_dirty && !closing && selected_playlist == playlist.id) load_playlist.begin (playlist.id, entries, description);
@@ -1117,6 +1138,11 @@ namespace Anthology {
             navigation.push (playlist_page);
             load_playlist.begin (playlist.id, entries, description);
             if (playlist.is_mirror && playlist.refresh_state == "never") service.refresh_playlist.begin (playlist.id);
+        }
+
+        private void update_playlist_placeholders () {
+            if (playlist_placeholders != null && playlist_loading != null && entry_rows != null)
+                playlist_placeholders.visible = playlist_loading.visible && entry_rows.count == 0;
         }
 
         public async void load_playlist (string id, VirtualMediaView destination, Gtk.Label description, bool more = false) {
@@ -1205,6 +1231,7 @@ namespace Anthology {
                 if (more) {
                     foreach (var result in desired) destination.append (result);
                 } else destination.reconcile (desired);
+                update_playlist_placeholders ();
                 destination.widget.visible = destination.count > 0;
                 if (query != "" && destination.count == 0 && !refreshing) description.label = _("No matching items");
                 else if (track_count == 0 && !refreshing) {
@@ -1463,6 +1490,7 @@ namespace Anthology {
 
         public void stop () {
             clear_saved_views ();
+            query_indicator.loading = false;
             creator_paging.stop ();
             cancel_older_load ();
             if (subscriptions != null) subscriptions.stop ();

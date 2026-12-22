@@ -183,7 +183,9 @@ The main menu’s Help dialog (F1) covers playback setup, browsing, downloads, p
 
 **Offline** is available in Video and Music. **Downloads** lists saved audio and video files and supports filtering the whole collection by job state. **Cached Songs** lists temporary copies that may be removed by the cache when space is needed.
 
-Library destination changes replace the previous category with loading placeholders until local results arrive. Refresh notifications received during a read are reconciled after it finishes, so per-channel updates cannot repeatedly cancel the initial Subscriptions load. Cached relative publication labels are recalculated from the saved publication time when items load.
+Library destinations without a saved view show placeholders until local results arrive. Placeholders pulse while visible and stay still when system animations are disabled. Playlist imports show track placeholders after 180 ms if the list is empty. Refreshes keep existing rows visible. Library and Downloads show a delayed progress indicator for slower reads and paging.
+
+Refresh notifications received during a read are reconciled after it finishes, so per-channel updates cannot repeatedly cancel the initial Subscriptions load. Cached relative publication labels are recalculated from the saved publication time when items load.
 
 Music playback tries an alternate recording only after YouTube explicitly requires age confirmation. It searches at most ten video results and tries at most two official recordings with the same artist IDs, normalized title, and duration within two percent or three seconds, whichever is smaller. Different versions and known clean/explicit mismatches are excluded. Discovery and alternative extraction share a 20-second deadline and cancel with the playback selection. Video playback and downloads retain their requested recording.
 

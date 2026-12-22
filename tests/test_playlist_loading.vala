@@ -174,6 +174,8 @@ private async void exercise () throws Error {
     var page = navigation.visible_page;
     assert (page.title == "Pending fixture playlist" && last_message == "");
     assert (indicator (page).loading && indicator (page).get_mapped ());
+    var placeholders = find_type (page, typeof (MediaSkeletons));
+    assert (placeholders != null && placeholders.get_mapped ());
     assert (visible_text (page, "Loading playlist…"));
     assert (!visible_text (page, "Refresh incomplete") && !visible_text (page, "Could not load"));
     assert (!button (page, "Play").sensitive && !button (page, "Shuffle").sensitive);
@@ -208,6 +210,7 @@ private async void exercise () throws Error {
     assert (visible_text (page, "Imported fixture song") && button (page, "Play").sensitive);
     assert (visible_text (page, "1 track · Saved YouTube playlist · up to date"));
     assert (!indicator (page).loading && !button (page, "Try Again").visible);
+    assert (!placeholders.get_mapped ());
     // A callback belonging to an older view of this same playlist must not
     // replace its detached rows or take ownership of the current page's load.
     var stale_rows = new VirtualMediaView (library, "music", true);
@@ -317,6 +320,9 @@ int main (string[] args) {
     Environment.set_variable ("GTK_A11Y", "none", true);
     Environment.set_variable ("GSETTINGS_BACKEND", "memory", true);
     Test.init (ref args); Adw.init (); Gtk.Settings.get_default ().gtk_enable_animations = false;
+    var css = new Gtk.CssProvider ();
+    css.load_from_resource ("/com/vysp3r/Anthology/style.css");
+    Gtk.StyleContext.add_provider_for_display (Gdk.Display.get_default (), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
     ArtworkCache.network_enabled = false; HoverPreviews.get_default ().network_enabled = false;
     var loop = new MainLoop (); int result = 0;
     exercise.begin ((source, response) => {
