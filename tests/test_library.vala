@@ -516,6 +516,9 @@ private void test_download_quality_lookup () throws Error {
             Path.build_filename (fixture.directory, "fixture-480.mp4"), 1, true);
         var higher = r.downloads.register_file (media.id, "video", 720,
             Path.build_filename (fixture.directory, "fixture-720.mp4"), 1, true);
+        assert (r.downloads.available_media ({media.id}, "video", 480).contains (media.id));
+        assert (r.downloads.available_media ({media.service_id}, "video", 720, true).contains (media.service_id));
+        assert (!r.downloads.available_media ({media.id}, "video", 360).contains (media.id));
         assert (r.downloads.suitable_file (media.id, "video", 0).id == higher.id);
         assert (r.downloads.suitable_file (media.id, "video", 480).id == lower.id);
         assert (r.downloads.suitable_file (media.id, "video", 0, 720).id == lower.id);
@@ -1046,16 +1049,25 @@ private void test_cache_maintenance () throws Error {
         r.activity.dismiss_media (protected_media, "music");
         r.state.cache ("home.music.protected", protected_media, get_real_time () + 10000000);
         r.database.exec ("UPDATE cache_entries SET expires_at=0");
+        for (int i = 0; i < 35; i++)
+            r.state.save_browse_snapshot (i.to_string (), "fixture", "{}", get_real_time () + 60000000);
+        assert (r.database.scalar ("SELECT count(*) FROM browse_snapshots") == 32);
+        r.database.exec ("UPDATE browse_snapshots SET expires_at=0 WHERE id='34'");
     });
     fixture.close (); fixture.reopen ();
     fixture.run ((r) => {
         assert (r.state.setting ("navigation_rail") == "true");
+        int64 snapshot_expiry;
+        assert (r.state.browse_snapshot ("33", out snapshot_expiry) == "{}" && snapshot_expiry > get_real_time ());
+        assert (r.state.browse_snapshot ("34", out snapshot_expiry) == null);
         assert (r.state.setting ("artwork_cache_mib") == "0" && r.state.cache_limit () == 128);
         assert (r.state.setting ("music_cache_songs") == "100" && r.state.setting ("artwork_cache_images") == "200");
         assert (r.state.cache_count () == 0);
         assert (r.catalog.find_media ("expired0000") == null);
         assert (r.database.scalar ("SELECT count(*) FROM creators WHERE service_id='UCexpired'") == 0);
         assert (r.activity.is_dismissed (protected_media, "music"));
+        r.state.clear_cache ();
+        assert (r.state.browse_snapshot ("33", out snapshot_expiry) == null);
         var a = r.catalog.save_creator ("UCfeedA", "channel", "Feed A");
         var b = r.catalog.save_creator ("UCfeedB", "channel", "Feed B");
         var artist = r.catalog.save_creator ("UCmusic", "artist", "Music feed");
@@ -1154,6 +1166,10 @@ private void test_library_queries () throws Error {
         r.state.cache ("feed." + alice.id + ".first", first.id, get_real_time () + 60000000);
         r.state.cache ("feed." + alice.id + ".duplicate", first.id, get_real_time () + 60000000);
         r.state.cache ("feed." + bob.id + ".not-followed", second.id, get_real_time () + 60000000);
+        assert (r.database.scalar ("SELECT COUNT(*) FROM pragma_index_info('cache_media') WHERE name='media_id'") == 1);
+        var links = r.catalog.page_creators ({first.id, second.id, literal.id});
+        assert (links[first.id].length == 2 && links[second.id].length == 1 && !links.contains (literal.id));
+        assert (r.downloads.available_media ({first.id, second.id}, "audio", 0).size () == 0);
         assert (r.catalog.library_page ("music", "likes", "ÉMILIE").length == 1);
         assert (r.catalog.library_page ("music", "likes", "Alice Uploads").length == 0);
         assert (r.catalog.library_page ("video", "likes", "Alice Uploads")[0].id == first.id);

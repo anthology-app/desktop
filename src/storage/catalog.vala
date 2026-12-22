@@ -147,6 +147,22 @@ namespace Anthology.Storage {
                 """, {Uuid.string_random (), media_id, creator_id, now, now});
         }
 
+        public HashTable<string, GenericArray<Creator>> page_creators (string[] ids) throws Error {
+            var result = new HashTable<string, GenericArray<Creator>> (str_hash, str_equal);
+            if (ids.length == 0) return result;
+            string[] marks = {};
+            foreach (string id in ids) marks += "?";
+            var row = db.prepare ("SELECT c." + CREATOR_COLUMNS.replace (",", ",c.") +
+                ",mc.media_id FROM media_creators mc JOIN creators c ON c.id=mc.creator_id " +
+                "WHERE mc.media_id IN (" + string.joinv (",", marks) + ") ORDER BY mc.media_id,c.name,c.id", ids);
+            while (db.next (row)) {
+                string id = row.column_text (8);
+                if (!result.contains (id)) result[id] = new GenericArray<Creator> ();
+                result[id].add (new Creator (row));
+            }
+            return result;
+        }
+
         public Creator[] creators_for_media (string media_id) throws Error {
             if (creators_by_media == null)
                 creators_by_media = db.prepare ("SELECT " + CREATOR_COLUMNS + " FROM creators WHERE id IN " +
@@ -188,6 +204,40 @@ namespace Anthology.Storage {
             while (db.next (row)) result += new Creator (row);
             return result;
         }
+
+        public HashTable<string, string> channel_memberships () throws Error {
+            var result = new HashTable<string, string> (str_hash, str_equal);
+            var row = db.prepare ("SELECT f.creator_id,f.id FROM follows f JOIN creators c ON c.id=f.creator_id WHERE c.kind='channel'");
+            while (db.next (row)) result[row.column_text (0)] = row.column_text (1);
+            return result;
+        }
+
+        public HashTable<string, GenericArray<string>> upload_owners () throws Error {
+            var result = new HashTable<string, GenericArray<string>> (str_hash, str_equal);
+            var row = db.prepare ("SELECT DISTINCT ce.media_id,f.creator_id " + FOLLOWED_CACHE +
+                " AND ce.expires_at>? AND c.kind='channel'", {Rules.now ()});
+            while (db.next (row)) {
+                string id = row.column_text (0);
+                if (!result.contains (id)) result[id] = new GenericArray<string> ();
+                result[id].add (row.column_text (1));
+            }
+            return result;
+        }
+
+        public bool has_relative_uploads () throws Error {
+            return db.scalar ("SELECT EXISTS(SELECT 1 FROM cache_entries ce JOIN media m ON m.id=ce.media_id " +
+                "WHERE (ce.id GLOB 'feed.*' OR ce.id GLOB 'older.*') AND m.published_at<=0 AND m.published_text IS NOT NULL)") != 0;
+        }
+
+        // SQLite cannot turn a dynamic GLOB into a prefix index scan. In
+        // binary order '/' immediately follows '.', so these two ranges match
+        // the complete feed.<creator>. and older.<creator>. prefixes exactly.
+        private const string FOLLOWED_CACHE = """
+            FROM follows f JOIN creators c ON c.id=f.creator_id
+            CROSS JOIN cache_entries ce
+            WHERE ((ce.id >= 'feed.'||f.creator_id||'.' AND ce.id < 'feed.'||f.creator_id||'/')
+                OR (ce.id >= 'older.'||f.creator_id||'.' AND ce.id < 'older.'||f.creator_id||'/'))
+            """;
 
         // Cache ownership, rather than a collaboration credit, determines which
         // current subscription can keep a detached older row visible.
@@ -238,6 +288,15 @@ namespace Anthology.Storage {
             Rules.mode (mode); Rules.text (query);
             if (limit < 1 || limit > 500 || offset < 0 || !(sort in new string[] {"recent", "title", "creator"}))
                 throw new StorageError.INVALID ("Invalid library page");
+            if (query == "" && sort == "recent" && (category == "likes" || category == "history")) {
+                string date = category == "likes" ? "created_at" : "played_at";
+                var recent_rows = db.prepare ("SELECT m." + MEDIA_COLUMNS.replace (",", ",m.") +
+                    " FROM " + category + " a JOIN media m ON m.id=a.media_id WHERE a.mode=? ORDER BY a." +
+                    date + " DESC,a.media_id LIMIT ? OFFSET ?", {mode, limit.to_string (), offset.to_string ()});
+                Media[] page = {};
+                while (db.next (recent_rows)) page += read_media (recent_rows);
+                return page;
+            }
             string membership;
             string recent;
             string?[] args;
@@ -248,7 +307,7 @@ namespace Anthology.Storage {
                 recent = "(SELECT " + (category == "likes" ? "created_at" : "played_at") + " FROM " + category + " WHERE media_id=m.id AND mode=?) DESC";
                 args = {mode};
             } else if (category == "following") {
-                membership = "EXISTS(SELECT 1 FROM cache_entries ce JOIN follows f ON (ce.id GLOB 'feed.'||f.creator_id||'.*' OR ce.id GLOB 'older.'||f.creator_id||'.*') JOIN creators c ON c.id=f.creator_id WHERE ce.media_id=m.id AND ce.expires_at>? AND c.kind=?)";
+                membership = "m.id IN (SELECT ce.media_id " + FOLLOWED_CACHE + " AND ce.expires_at>? AND c.kind=?)";
                 recent = "m.published_at DESC";
                 args = {Rules.now (), creator_kind};
             } else throw new StorageError.INVALID ("Invalid library category");
@@ -256,7 +315,8 @@ namespace Anthology.Storage {
             string search = "(instr(anthology_search_fold(m.title),?)>0 OR instr(anthology_search_fold(COALESCE(" +
                 byline + ",'')),?)>0 OR EXISTS(SELECT 1" + linked_creators + " AND instr(anthology_search_fold(c.name),?)>0))";
             string folded = SearchRepository.fold (query);
-            args += folded; args += folded; args += creator_kind; args += folded;
+            if (folded == "") search = "1";
+            else { args += folded; args += folded; args += creator_kind; args += folded; }
             string ordering = sort == "title" ? "anthology_search_fold(m.title)" : sort == "creator" ?
                 "anthology_search_fold(COALESCE(NULLIF(" + byline + ",''),(SELECT MIN(c.name)" + linked_creators +
                 "),'')),anthology_search_fold(m.title)" : recent;

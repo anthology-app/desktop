@@ -531,7 +531,31 @@ namespace Anthology.Storage {
             return result;
         }
 
+        public string? browse_snapshot (string key, out int64 expiry) throws Error {
+            expiry = 0;
+            var row = db.prepare ("SELECT payload,expires_at FROM browse_snapshots WHERE id=? AND expires_at>?",
+                {key, Rules.now ()});
+            if (!db.next (row)) return null;
+            expiry = row.column_int64 (1);
+            return row.column_text (0);
+        }
+
+        public void save_browse_snapshot (string key, string scope, string payload, int64 expiry) throws Error {
+            // At most 32 first pages of 128 KiB each. Reads never extend the TTL.
+            if (payload.length > 128 * 1024 || expiry <= get_real_time ()) return;
+            db.write ("INSERT OR REPLACE INTO browse_snapshots VALUES(?,?,?,?)",
+                {key, scope, expiry.to_string (), payload});
+            db.exec ("DELETE FROM browse_snapshots WHERE id IN (SELECT id FROM browse_snapshots " +
+                "ORDER BY expires_at DESC,rowid DESC LIMIT -1 OFFSET 32)");
+        }
+
+        public void forget_browse_snapshots (string? scope = null) throws Error {
+            if (scope == null) db.exec ("DELETE FROM browse_snapshots");
+            else db.write ("DELETE FROM browse_snapshots WHERE scope=?", {scope});
+        }
+
         public void clear_cache () throws Error {
+            if (db.browse_snapshots) forget_browse_snapshots ();
             db.exec ("DELETE FROM cache_entries");
             db.exec ("DELETE FROM refresh_checks");
             db.exec ("DELETE FROM subscription_cursors");
@@ -582,6 +606,7 @@ namespace Anthology.Storage {
         }
 
         public void prune_cache () throws Error {
+            if (db.browse_snapshots) db.write ("DELETE FROM browse_snapshots WHERE expires_at<=?", {Rules.now ()});
             db.exec ("DELETE FROM refresh_checks WHERE id NOT LIKE 'home.%' AND id NOT IN (SELECT creator_id FROM follows) AND id NOT IN (SELECT id FROM playlists WHERE source='mirror')");
             trim_cache ();
             collect_unused_metadata ();

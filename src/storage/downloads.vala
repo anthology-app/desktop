@@ -3,6 +3,14 @@ namespace Anthology.Storage {
 
     public class DownloadRepository : Object {
         private Database db;
+        internal HashTable<string, bool>? availability;
+
+        private void note_availability (string media_id, string variant) throws Error {
+            var row = db.prepare ("SELECT service_id FROM media WHERE id=?", {media_id});
+            if (!db.next (row)) return;
+            if (availability == null) availability = new HashTable<string, bool> (str_hash, str_equal);
+            availability[(variant == "audio" ? "music:" : "video:") + row.column_text (0)] = true;
+        }
         private const string JOB_COLUMNS = "j.id,j.created_at,j.modified_at,j.revision,j.media_id,j.variant,j.quality,j.state," +
             "j.downloaded_bytes,j.total_bytes,j.file_id,j.destination,j.final_path,j.fingerprint,j.staging_identity,j.failure";
         private const string FILE_COLUMNS = "id,created_at,modified_at,revision,media_id,variant,quality,path,bytes,anthology_owned,fingerprint";
@@ -144,6 +152,7 @@ namespace Anthology.Storage {
                 INSERT INTO download_files(id,media_id,variant,quality,path,bytes,anthology_owned,created_at,modified_at)
                 VALUES(?,?,?,?,?,?,?,?,?)
                 """, {id, media_id, variant, quality.to_string (), path, bytes.to_string (), anthology_owned ? "1" : "0", now, now});
+            note_availability (media_id, variant);
             return file (id);
         }
 
@@ -162,6 +171,21 @@ namespace Anthology.Storage {
 
         // Availability is a cheap catalog hint; playback verifies the detached file
         // on a task worker before loading it.
+        public HashTable<string, bool> available_media (string[] ids, string variant, int max_height, bool service_ids = false) throws Error {
+            var result = new HashTable<string, bool> (str_hash, str_equal);
+            validate_variant (variant, max_height);
+            if (ids.length == 0) return result;
+            string[] marks = {};
+            string[] args = {variant, max_height.to_string (), max_height.to_string ()};
+            foreach (string id in ids) { marks += "?"; args += id; }
+            string column = service_ids ? "m.service_id" : "media_id";
+            string join = service_ids ? " JOIN media m ON m.id=media_id AND m.provider='youtube'" : "";
+            var row = db.prepare ("SELECT DISTINCT " + column + " FROM download_files" + join + " WHERE variant=? AND " +
+                "(CAST(? AS INTEGER)=0 OR quality<=?) AND " + column + " IN (" + string.joinv (",", marks) + ")", args);
+            while (db.next (row)) result[row.column_text (0)] = true;
+            return result;
+        }
+
         public StoredFile? suitable_file (string media_id, string variant, int max_height = 0,
                                           int? below_quality = null) throws Error {
             validate_variant (variant, max_height);
@@ -299,6 +323,8 @@ namespace Anthology.Storage {
         // Keep the job and its requests available for an explicit retry. Never infer
         // ownership of a replacement at the old pathname.
         public void forget_file (string id) throws Error {
+            var removed = db.prepare ("SELECT media_id,variant FROM download_files WHERE id=?", {id});
+            if (db.next (removed)) note_availability (removed.column_text (0), removed.column_text (1));
             db.write ("DELETE FROM download_owners WHERE file_id=?", {id});
             db.write ("UPDATE download_jobs SET file_id=NULL,state='failed',failure='changed',final_path=NULL,fingerprint=NULL,modified_at=?,revision=revision+1 WHERE file_id=?",
                 {Rules.now (), id});

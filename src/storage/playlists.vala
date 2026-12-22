@@ -103,6 +103,11 @@ namespace Anthology.Storage {
             return result;
         }
 
+        public int entry_count (string id, bool playable_only) throws Error {
+            return (int) db.scalar ("SELECT COUNT(*) FROM playlist_entries WHERE playlist_id=?" +
+                (playable_only ? " AND unavailable=0 AND media_id IS NOT NULL" : ""), {id});
+        }
+
         public Entry[] entry_page (string id, int limit, int offset, int? from_ordinal = null) throws Error {
             if (limit < 1 || limit > 500 || offset < 0 || (from_ordinal != null && from_ordinal < 0))
                 throw new StorageError.INVALID ("Invalid playlist entry page");

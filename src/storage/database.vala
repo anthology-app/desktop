@@ -13,6 +13,7 @@ namespace Anthology.Storage {
         public const int VERSION = 22;
         internal bool media_contexts { get; private set; }
         internal bool queue_autoplay { get; private set; }
+        internal bool browse_snapshots { get; private set; }
         internal bool queue_downloads { get; private set; }
         private Sqlite.Database handle;
         private int64 sync_deadline;
@@ -234,6 +235,19 @@ namespace Anthology.Storage {
                         ALTER TABLE queue_entries ADD COLUMN download_job TEXT;
                         PRAGMA user_version=22;
                         """);
+                // Also install on existing databases without changing the shared data format.
+                browse_snapshots = target_version >= 22;
+                if (browse_snapshots) {
+                    exec ("CREATE INDEX IF NOT EXISTS cache_media ON cache_entries(media_id)");
+                    exec ("CREATE INDEX IF NOT EXISTS likes_page ON likes(mode,created_at DESC,media_id)");
+                    exec ("CREATE INDEX IF NOT EXISTS history_page ON history(mode,played_at DESC,media_id)");
+                    // Disposable, device-local metadata. Never part of backup or sync.
+                    exec ("""
+                        CREATE TABLE IF NOT EXISTS browse_snapshots(
+                            id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                            expires_at INTEGER NOT NULL, payload TEXT NOT NULL)
+                        """);
+                }
                 queue_downloads = target_version >= 22;
                 if (target_version >= 16) {
                     // Cache transactions keep new catalog rows local. A temp
@@ -266,6 +280,7 @@ namespace Anthology.Storage {
             media_contexts = true;
             queue_autoplay = true;
             queue_downloads = true;
+            browse_snapshots = true;
         }
 
         private void register_functions () throws StorageError {

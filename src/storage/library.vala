@@ -37,6 +37,7 @@ namespace Anthology.Storage {
         public bool close;
         public string category;
         public int64 queued_at;
+        public HashTable<string, bool>? availability;
         public Work (Task task, owned LibraryOperation? operation, bool close = false, string category = "other") {
             this.task = task;
             this.operation = (owned) operation;
@@ -52,6 +53,7 @@ namespace Anthology.Storage {
         // Main-context notification after a playback checkpoint commits.
         public signal void activity_changed (string service_id, string mode);
         public signal void history_changed ();
+        public signal void availability_changed (HashTable<string, bool> items);
         public signal void search_changed ();
         private AsyncQueue<Work> pending = new AsyncQueue<Work> ();
         private AsyncQueue<Work> reads = new AsyncQueue<Work> ();
@@ -131,6 +133,8 @@ namespace Anthology.Storage {
                 if (transaction) repositories.database.rollback ();
                 failure = e;
             }
+            // Publish only committed hints, on the requesting main context.
+            if (!read_only) work.availability = (owned) repositories.downloads.availability;
             if (measure_work) report_work (work, started_at, cpu_start, read_only ? "reader" : "writer");
             if (failure == null) work.task.return_boolean (true);
             else work.task.return_error ((owned) failure);
@@ -182,9 +186,11 @@ namespace Anthology.Storage {
             var task = new Task (this, cancellable, (source, result) => { run_timed.callback (); });
             // Cancellation must not report failure after a transaction has already committed.
             task.set_check_cancellable (false);
-            pending.push (new Work (task, (owned) operation, false, category));
+            var work = new Work (task, (owned) operation, false, category);
+            pending.push (work);
             yield;
             task.propagate_boolean ();
+            if (!closing && work.availability != null) availability_changed (work.availability);
         }
 
         // Use only for snapshot reads that can proceed during an unrelated writer
