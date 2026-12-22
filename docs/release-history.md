@@ -2,6 +2,12 @@
 
 These notes preserve the original dates and changes from earlier AppStream entries. Some versions no longer have downloadable packages. See the [installation guide](https://github.com/anthology-app/desktop/wiki/Installation) for current upgrade and backup instructions.
 
+## 0.2.32 · 2026-12-19
+
+- See more videos and albums on Home, with up to four columns of Quick Picks on wide screens
+- See icons for mixes, sync, and verified creators even when your icon theme lacks them
+- Install Anthology on Arch Linux ARM with a native aarch64 package
+
 ## 0.2.31 · 2026-12-18
 
 - Recover when a video loses sound or the picture freezes while audio continues

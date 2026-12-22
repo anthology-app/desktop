@@ -1,4 +1,4 @@
-project('anthology', ['c', 'vala'], version: '0.2.32', meson_version: '>=1.2.0')
+project('anthology', ['c', 'vala'], version: '0.2.33', meson_version: '>=1.2.0')
 install_data('LICENSE', install_dir: get_option('datadir') / 'licenses' / 'anthology')
 gio = dependency('gio-2.0', version: '>=2.74')
 json = dependency('json-glib-1.0', version: '>=1.6')

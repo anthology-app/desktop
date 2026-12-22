@@ -34,12 +34,14 @@
   <url type="help">https://github.com/anthology-app/desktop/wiki/Home</url>
   <url type="bugtracker">https://github.com/anthology-app/desktop/issues</url>
   <releases>
-    <release version="0.2.32" date="2026-12-19" type="stable">
+    <release version="0.2.33" date="2026-12-22" type="stable">
       <description>
         <ul>
-          <li>See more videos and albums on Home, with up to four columns of Quick Picks on wide screens</li>
-          <li>See icons for mixes, sync, and verified creators even when your icon theme lacks them</li>
-          <li>Install Anthology on Arch Linux ARM with a native aarch64 package</li>
+          <li>Keep listening while the next video or song loads and pause playback during the switch</li>
+          <li>See SponsorBlock segments on the timeline, choose how to skip each category and undo a skip</li>
+          <li>Switch back to the original title and thumbnail when using DeArrow</li>
+          <li>Check playback statistics and recover automatically when hardware decoding fails</li>
+          <li>Choose which actions local MCP clients can perform</li>
         </ul>
       </description>
     </release>
