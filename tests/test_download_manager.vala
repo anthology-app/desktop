@@ -561,7 +561,107 @@ private async void asynchronous_verification () throws Error {
     assert (DirUtils.remove (folder) == 0);
 }
 
+private async void playlist_replacements () throws Error {
+    string folder = DirUtils.make_tmp ("anthology-playlist-replace-XXXXXX");
+    string path = Path.build_filename (folder, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var runner = new FixtureDownloads ();
+    var manager = new DownloadManager (library, runner);
+    yield manager.start (); yield idle (manager);
+    string first = "", second = "", media = "";
+    yield library.run ((r) => {
+        media = r.catalog.save_media ("aaaaaaaaaaa", "video", "Video").id;
+        first = r.playlists.create ("First", "video").id;
+        second = r.playlists.create ("Second", "video").id;
+        r.playlists.append (first, media);
+        r.playlists.append (second, media);
+    });
+    yield manager.playlist (first, "video", 720, folder); yield idle (manager);
+    string original = "";
+    yield library.run ((r) => { original = r.downloads.find_file (media, "video", 720).path; });
+    runner.disk_full = true;
+    yield manager.playlist (first, "video", 1080, folder); yield idle (manager);
+    assert (FileUtils.test (original, FileTest.IS_REGULAR));
+    yield manager.close (); yield library.close ();
+    library = yield Storage.Library.open (path);
+    manager = new DownloadManager (library, runner);
+    yield manager.start (); yield idle (manager);
+    assert (runner.calls == 2 && FileUtils.test (original, FileTest.IS_REGULAR));
+    yield library.run ((r) => { assert (r.downloads.playlist_file_count (first) == 1); });
+    runner.disk_full = false;
+    yield manager.playlist (first, "video", 1080, folder); yield idle (manager);
+    assert (runner.calls == 3 && !FileUtils.test (original, FileTest.EXISTS));
+    string replacement = "";
+    yield library.run ((r) => { replacement = r.downloads.find_file (media, "video", 1080).path; });
+    // The first playlist request after an external deletion repairs the file.
+    assert (FileUtils.unlink (replacement) == 0);
+    yield manager.playlist (first, "video", 1080, folder); yield idle (manager);
+    assert (runner.calls == 4 && manager.rows[0].job.state == "completed");
+    yield manager.playlist (second, "video", 1080, folder); yield idle (manager);
+    assert (runner.calls == 4);
+    yield library.run ((r) => { replacement = r.downloads.find_file (media, "video", 1080).path; });
+    assert (FileUtils.unlink (replacement) == 0);
+    yield manager.verify_files ();
+    manager.refresh (); yield idle (manager);
+    assert (manager.rows[0].job.state == "failed" && runner.calls == 4);
+    // A second owner must not suppress an explicit retry.
+    yield manager.playlist (second, "video", 1080, folder); yield idle (manager);
+    assert (runner.calls == 5 && manager.rows[0].job.state == "completed");
+    yield library.run ((r) => { assert (r.downloads.owner_count (r.downloads.files ()[0].id) == 2); });
+    yield manager.remove_playlist_downloads (first); yield idle (manager);
+    yield manager.remove_playlist_downloads (second); yield idle (manager);
+    yield manager.close (); yield library.close ();
+    foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
+    assert (DirUtils.remove (folder) == 0);
+}
+
+private async void interrupted_folder_change () throws Error {
+    string root = DirUtils.make_tmp ("anthology-folder-change-XXXXXX");
+    string path = Path.build_filename (root, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var manager = new DownloadManager (library, new FixtureDownloads ());
+    yield manager.start (); yield idle (manager);
+    string original = manager.destination_for ("audio");
+    foreach (string id in new string[] {"aaaaaaaaaaa", "bbbbbbbbbbb"}) {
+        yield manager.add (new MediaItem (id, "song", string.nfill (90, 'a')), "music", "audio", 0, manager.directory);
+        yield idle (manager);
+    }
+    string partial = Path.build_filename (root, "partial");
+    string final_folder = Path.build_filename (root, "final");
+    DirUtils.create (partial, 0700); DirUtils.create (final_folder, 0700);
+    var token = new Cancellable ();
+    ulong handler = manager.operation_progress.connect ((op, completed, total) => {
+        if (op == "move" && completed == 1) token.cancel ();
+    });
+    try { yield manager.change_destination ("audio", partial, token); assert_not_reached (); }
+    catch (IOError.CANCELLED e) {}
+    manager.disconnect (handler); yield idle (manager);
+    assert (manager.destination_for ("audio") == original);
+    yield manager.close ();
+    manager = new DownloadManager (library, new FixtureDownloads ());
+    yield manager.start (); yield idle (manager);
+    for (int i = 0; i < 5; i++) {
+        string destination = i % 2 == 0 ? final_folder : partial;
+        yield manager.change_destination ("audio", destination); yield idle (manager);
+        yield library.run ((r) => {
+            var files = r.downloads.files ();
+            assert (files.length == 2);
+            foreach (var file in files) {
+                assert (Path.get_dirname (file.path) == destination);
+                assert (Path.get_basename (file.path).length < 200);
+                assert (Storage.FileSafety.fingerprint (file.path) == file.fingerprint);
+            }
+        });
+    }
+    while (manager.rows.length > 0) { yield manager.release (manager.rows[0].job.id); yield idle (manager); }
+    yield manager.close (); yield library.close ();
+    foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
+    assert (DirUtils.remove (partial) == 0 && DirUtils.remove (final_folder) == 0 && DirUtils.remove (root) == 0);
+}
+
 private async void run_suite () throws Error {
+    yield playlist_replacements ();
+    yield interrupted_folder_change ();
     yield deletion_retention ();
     yield asynchronous_verification ();
     yield progress_updates ();
