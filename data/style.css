@@ -42,8 +42,7 @@
 .media-card:hover { background: alpha(currentColor, 0.05); }
 .home-mix:hover,
 .quick-picks .media-row:hover { background: mix(@card_bg_color, @window_fg_color, 0.04); }
-.media-card:focus-within,
-.home-mix:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
+/* Leave keyboard focus to GTK so nested controls don't outline their entire card. */
 .media-primary,
 .media-primary:hover,
 .media-primary:active,
@@ -66,14 +65,6 @@
 .media-row { border-radius: 10px; padding: 4px 8px; }
 .media-row > button { padding: 4px; }
 .media-row:hover { background: alpha(currentColor, 0.04); }
-.library-results > row:focus-visible,
-.library-results > child:focus-visible,
-.media-grid > flowboxchild:focus-visible,
-.media-row:focus-within {
-    outline: 1px solid alpha(@accent_color, 0.75);
-    outline-offset: -1px;
-    box-shadow: none;
-}
 .video-suggestion-row { padding: 4px 0; }
 .video-suggestion-row menubutton > button { padding: 4px; }
 .artwork {
