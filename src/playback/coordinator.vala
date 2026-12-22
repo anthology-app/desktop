@@ -1070,6 +1070,7 @@ namespace Anthology {
                 resume = 0;
                 bool explicit_position = start_seconds != null && start_seconds.is_finite () && start_seconds >= 0;
                 double selected_seconds = explicit_position ? start_seconds : 0;
+                bool fresh_song = section == "music" && selected.item.kind == "song";
                 GenericSet<string>? removed = null;
                 var tracks = q.tracks;
                 if (section == "music" && !selected.suggested)
@@ -1077,7 +1078,9 @@ namespace Anthology {
                 var snapshot = q.snapshot ();
                 yield library.run_timed ((r) => {
                     snapshot.entries = prepare_queue_entries (r, section, snapshot, tracks, snapshot.current_entry);
-                    if (!explicit_position && !from_start) foreach (var saved in snapshot.entries) {
+                    // Selecting a song starts a new listen. Restoring the active
+                    // queue and timestamped links pass an explicit position.
+                    if (!fresh_song && !explicit_position && !from_start) foreach (var saved in snapshot.entries) {
                         if (saved.id != snapshot.current_entry) continue;
                         selected_seconds = r.activity.resume_at (saved.media_id, section);
                         break;

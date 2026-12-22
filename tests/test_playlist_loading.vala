@@ -174,6 +174,8 @@ private async void exercise () throws Error {
     var page = navigation.visible_page;
     assert (page.title == "Pending fixture playlist" && last_message == "");
     assert (indicator (page).loading && indicator (page).get_mapped ());
+    var placeholders = find_type (page, typeof (MediaSkeletons));
+    assert (placeholders != null && placeholders.get_mapped ());
     assert (visible_text (page, "Loading playlist…"));
     assert (!visible_text (page, "Refresh incomplete") && !visible_text (page, "Could not load"));
     assert (!button (page, "Play").sensitive && !button (page, "Shuffle").sensitive);
@@ -208,6 +210,7 @@ private async void exercise () throws Error {
     assert (visible_text (page, "Imported fixture song") && button (page, "Play").sensitive);
     assert (visible_text (page, "1 track · Saved YouTube playlist · up to date"));
     assert (!indicator (page).loading && !button (page, "Try Again").visible);
+    assert (!placeholders.get_mapped ());
     // A callback belonging to an older view of this same playlist must not
     // replace its detached rows or take ownership of the current page's load.
     var stale_rows = new VirtualMediaView (library, "music", true);
@@ -272,6 +275,34 @@ private async void exercise () throws Error {
     assert (!visible_text (local_page, "Imported fixture song") && !indicator (local_page).loading);
     assert (!button (local_page, "Try Again").visible);
 
+    // The first page stays bounded, but Play and Shuffle must still cover
+    // every occurrence. A filter must also reach beyond the visible page.
+    yield library.run ((r) => {
+        var song = r.catalog.save_media ("aaaaaaaaaaa", "song", "Repeated song", 180);
+        var last = r.catalog.save_media ("bbbbbbbbbbb", "song", "Last unique song", 180);
+        string[] ids = {};
+        for (int i = 0; i < 205; i++) ids += song.id;
+        ids += last.id;
+        r.playlists.append_many (local.id, ids);
+    });
+    service.playlist_changed ("music", local.id);
+    yield wait_local (pane);
+    var list = find_type (local_page, typeof (Gtk.ListView)) as Gtk.ListView;
+    assert (list != null && list.model.get_n_items () == 100);
+    int played = 0;
+    pane.play_collection_requested.connect ((items, shuffle, origin) => {
+        assert (items.length == 206 && items[205].id == "bbbbbbbbbbb" && origin.id == local.id);
+        assert (shuffle == (played == 1));
+        played++;
+    });
+    button (local_page, "Play").clicked (); yield wait_local (pane);
+    assert (played == 1);
+    var search = find_type (local_page, typeof (Gtk.SearchEntry)) as Gtk.SearchEntry;
+    search.text = "Last unique"; yield delay (250); yield wait_local (pane);
+    assert (list.model.get_n_items () == 1 && visible_text (local_page, "Last unique song"));
+    button (local_page, "Shuffle").clicked (); yield wait_local (pane);
+    assert (played == 2);
+
     navigation.pop (); yield delay (30);
     provider.hold = true;
     var closing = yield create_playlist (library, "Closing fixture playlist", "PLclosing");
@@ -289,6 +320,9 @@ int main (string[] args) {
     Environment.set_variable ("GTK_A11Y", "none", true);
     Environment.set_variable ("GSETTINGS_BACKEND", "memory", true);
     Test.init (ref args); Adw.init (); Gtk.Settings.get_default ().gtk_enable_animations = false;
+    var css = new Gtk.CssProvider ();
+    css.load_from_resource ("/com/vysp3r/Anthology/style.css");
+    Gtk.StyleContext.add_provider_for_display (Gdk.Display.get_default (), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
     ArtworkCache.network_enabled = false; HoverPreviews.get_default ().network_enabled = false;
     var loop = new MainLoop (); int result = 0;
     exercise.begin ((source, response) => {

@@ -177,6 +177,7 @@ namespace Anthology {
         private ListStore model = new ListStore (typeof (DownloadRow));
         private Gtk.ListView list;
         private Gtk.Button more;
+        private LoadingIndicator loading;
         private Gtk.Stack states;
         private Gtk.Label status;
         private ulong changed_handler;
@@ -198,6 +199,8 @@ namespace Anthology {
             filter.update_property (Gtk.AccessibleProperty.LABEL, _("Filter downloads"), -1);
             filter.halign = Gtk.Align.START;
             controls.append (filter);
+            loading = new LoadingIndicator (_("Loading…"));
+            controls.append (loading);
             append (controls);
             status = BrowsePane.status_label ();
             status.margin_start = status.margin_end = 18;
@@ -281,6 +284,7 @@ namespace Anthology {
             if (filter_request != null) {
                 filter_request.cancel ();
                 filter_request = null;
+                loading.loading = false;
             }
             if (filter.selected == Storage.DownloadFilter.ALL) {
                 show_rows (manager.rows, manager.has_more, manager.loading_more);
@@ -293,6 +297,8 @@ namespace Anthology {
         private async void load_filtered () {
             var token = new Cancellable ();
             filter_request = token;
+            loading.text = _("Loading…");
+            loading.loading = true;
             var selected = (Storage.DownloadFilter) filter.selected;
             int limit = filtered_limit;
             more.sensitive = false;
@@ -323,11 +329,16 @@ namespace Anthology {
                     more.sensitive = more.visible = true;
                 }
             } finally {
-                if (filter_request == token) filter_request = null;
+                if (filter_request == token) {
+                    filter_request = null;
+                    loading.loading = false;
+                }
             }
         }
 
         private void show_rows (DownloadRow[] rows, bool has_more, bool busy) {
+            loading.text = _("Loading more…");
+            loading.loading = busy;
             int old_count = (int) model.get_n_items ();
             int start = 0;
             while (start < old_count && start < rows.length && model.get_item (start) == rows[start]) start++;
@@ -484,6 +495,7 @@ namespace Anthology {
         }
         public void disconnect_manager () {
             disconnected = true;
+            loading.loading = false;
             cancel_reveal ();
             lifetime.cancel ();
             if (filter_request != null) filter_request.cancel ();

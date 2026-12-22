@@ -52,7 +52,7 @@ namespace Anthology {
                 item.duration == other.item.duration && item.view_count_text == other.item.view_count_text &&
                 item.published_text == other.item.published_text &&
                 (playlist == null) == (other.playlist == null) &&
-                (playlist == null || playlist.title == other.playlist.title && playlist.refresh_state == other.playlist.refresh_state);
+                (playlist == null || playlist.revision == other.playlist.revision && playlist.title == other.playlist.title && playlist.refresh_state == other.playlist.refresh_state);
         }
     }
 
@@ -267,6 +267,10 @@ namespace Anthology {
                 if (creator_sizes != null) creator_sizes.remove_widget (card);
             }
             list_item.child = null;
+        }
+
+        public void refresh_playlist_covers () {
+            foreach (var card in cards.bound_cards ()) card.refresh_playlist_cover ();
         }
 
         public void append (LibraryResult result) { model.append (result); }

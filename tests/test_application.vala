@@ -575,7 +575,11 @@ private async void delay (uint milliseconds = 350) {
 private async void wait_fullscreen (Gtk.Window window, bool fullscreen, int restored_width = 0) {
     // Wayland configures the toplevel asynchronously, including its restored size.
     for (int i = 0; i < 200; i++) {
-        if (window.fullscreened == fullscreen && (restored_width == 0 || window.get_width () == restored_width)) return;
+        // The compositor can confirm fullscreen while libadwaita is still
+        // showing the old breakpoint snapshot. Navigation updates on remap.
+        var adaptive = window as Adw.ApplicationWindow;
+        if (window.fullscreened == fullscreen && (restored_width == 0 || window.get_width () == restored_width) &&
+            (adaptive == null || adaptive.content == null || adaptive.content.get_mapped ())) return;
         yield delay (10);
     }
     Test.message ("Fullscreen state %s, width %d, expected %s and width %d",
@@ -3217,7 +3221,18 @@ private async void exercise_loading () throws Error {
     var host = new Gtk.Window (); host.resizable = false; host.set_default_size (720, 640);
     host.child = home; host.present ();
     yield wait_loading_provider (provider); yield delay (220);
-    assert (find_css_widget (home, "media-skeletons", true) != null);
+    var skeletons = find_css_widget (home, "media-skeletons", true);
+    assert (skeletons != null && !skeletons.can_focus && !skeletons.can_target);
+    var cards = skeletons.get_first_child ();
+    var settings = host.get_settings ();
+    bool animations = settings.gtk_enable_animations;
+    settings.gtk_enable_animations = true;
+    for (int i = 0; i < 60 && cards.opacity > 0.97; i++) yield delay (20);
+    assert (cards.opacity < 0.98 && cards.opacity >= 0.57);
+    settings.gtk_enable_animations = false;
+    yield delay (100);
+    assert (cards.opacity == 1.0);
+    settings.gtk_enable_animations = animations;
     assert (find_css_widget (home, "loading-indicator", true) != null);
     yield capture_loading_layouts (host, "home-loading");
     provider.fail_requests = true; provider.hold = false;

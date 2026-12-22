@@ -1360,7 +1360,7 @@ namespace Anthology {
             requests++;
             try {
                 string? saved_id = null;
-                yield service.library.run ((r) => { saved_id = r.playlists.find_mirror (section, id)?.id; }, token);
+                yield service.library.run_read ((r) => { saved_id = r.playlists.find_mirror (section, id)?.id; }, token);
                 return saved_id;
             } finally { requests--; }
         }

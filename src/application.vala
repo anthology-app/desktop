@@ -114,7 +114,9 @@ namespace Anthology {
                 HoverPreviews.get_default ().enabled = previews;
                 if (closing) return;
                 backend = new MpvBackend ();
-                var provider = new MusicFallbackProvider (library, new HelperProvider ());
+                var helper = new HelperProvider ();
+                helper.snapshot_library = library;
+                var provider = new MusicFallbackProvider (library, helper);
                 coordinator = new PlaybackCoordinator (library, provider, backend);
                 yield coordinator.prepare_preloading ();
                 yield coordinator.music_cache.track_artwork (library);
@@ -134,7 +136,11 @@ namespace Anthology {
                 yield downloads.start ();
                 if (closing) return;
                 saved_content.downloads = downloads;
-                saved_content.changed.connect (() => { downloads.refresh (); coordinator.recommendations.changed (); });
+                saved_content.changed.connect (() => {
+                    if (saved_content.change_category < 0 || saved_content.change_category == 3) downloads.refresh ();
+                    if (saved_content.change_category < 0 || saved_content.change_category == 0 || saved_content.change_category == 3)
+                        coordinator.recommendations.changed ();
+                });
                 window = new Window (this, coordinator, provider, backend.view, saved_content, sidebar_hidden, theater_mode);
                 window.sync_host = sync_host;
                 mcp_server = new McpServer (coordinator, provider, saved_content, downloads);

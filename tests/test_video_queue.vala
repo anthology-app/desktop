@@ -280,6 +280,19 @@ private async void restored_music_selection () throws Error {
     assert (c.video.tracks.length == 1 && c.mode == "music" && c.current_item.id == song.id);
     yield c.play_pause ();
     assert (c.loaded && player.position == 62);
+    yield c.configure_music_preload (0);
+    player.seconds = 45;
+    yield c.checkpoint (true);
+    yield c.play_pause (); yield c.play_pause ();
+    assert (player.position == 45);
+    // A row click, including the current occurrence, starts a fresh listen.
+    yield c.select ("music", 0);
+    assert (c.loaded && player.position == 0 && c.music.seconds == 0);
+    player.seconds = 38;
+    yield c.add (song, "music", true);
+    assert (c.loaded && player.position == 0 && c.music.seconds == 0);
+    yield c.add (song, "music", true, 17);
+    assert (c.loaded && player.position == 17);
     yield c.close (); yield library.close (); cleanup (path, directory);
 }
 

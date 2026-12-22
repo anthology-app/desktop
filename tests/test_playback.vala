@@ -665,7 +665,7 @@ private async void exercise_switch_after_cache_clear () throws Error {
             assert (saved.current_entry == occurrences[1]);
         });
         yield coordinator.select ("music", 0);
-        assert (coordinator.loaded && coordinator.mode == "music" && player.seconds == 27 && message == null);
+        assert (coordinator.loaded && coordinator.mode == "music" && player.seconds == 0 && message == null);
         yield coordinator.close (); yield library.close ();
         foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
         DirUtils.remove (directory);
@@ -707,8 +707,9 @@ private async void exercise_checkpoint_after_queue_clear () throws Error {
         });
         yield coordinator.add (new MediaItem ("bbbbbbbbbbb", "video", "Remembered switch video"), "video", true);
         assert (coordinator.loaded && coordinator.mode == "video");
+        // Manually selecting the checkpointed song starts a new listen.
         yield coordinator.select ("music", 0);
-        assert (coordinator.loaded && coordinator.mode == "music" && player.seconds == 39);
+        assert (coordinator.loaded && coordinator.mode == "music" && player.seconds == 0);
         yield coordinator.close (); yield library.close ();
         foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);
         DirUtils.remove (directory);

@@ -383,14 +383,17 @@ namespace Anthology {
             });
         }
 
-        public async MediaItem[] songs () throws Error {
+        // The block map is populated from verified manifests at startup and
+        // updated under mutex on transfer, eviction and corruption. A listing
+        // can use it immediately. Playback still validates the files.
+        public async MediaItem[] songs (bool inspect_files = true) throws Error {
             MediaItem[] result = {};
             yield run (() => {
                 mutex.lock ();
                 var sorted = entries.get_values ();
                 sorted.sort ((a, b) => { return a.touched > b.touched ? -1 : 1; });
                 var seen = new HashTable<string, bool> (str_hash, str_equal);
-                foreach (var e in sorted) if (!seen.contains (e.item.id) && complete (e, true)) { result += e.item; seen[e.item.id] = true; }
+                foreach (var e in sorted) if (!seen.contains (e.item.id) && (inspect_files ? complete (e, true) : has_all_blocks (e))) { result += e.item; seen[e.item.id] = true; }
                 mutex.unlock ();
             }); return result;
         }

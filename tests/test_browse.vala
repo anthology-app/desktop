@@ -160,6 +160,27 @@ private async void exercise_retries () throws Error {
     string path = Path.build_filename (directory, "library.db");
     var library = yield Storage.Library.open (path);
     var fixture = new BrowseFixture ();
+    // Fresh providers can reuse public detail pages across sessions, but
+    // invalidation, cache clearing and searches must never return stale data.
+    var initial = new BrowseFixture ();
+    initial.snapshot_library = library;
+    yield initial.request ("video", "video_playlist", "PLfixture");
+    yield initial.request ("video", "video_search", "synthetic");
+    yield library.run ((r) => {});
+    var reopened = new BrowseFixture ();
+    reopened.snapshot_library = library;
+    var saved = yield reopened.request ("video", "video_playlist", "PLfixture");
+    assert (saved.get_array_member ("items").get_length () == 32 && reopened.requests.length == 0);
+    yield reopened.request ("video", "video_search", "synthetic");
+    assert (reopened.requests.length == 1);
+    reopened.invalidate_browsing ("video", "video_playlist", "PLfixture");
+    yield library.run ((r) => {});
+    yield reopened.request ("video", "video_playlist", "PLfixture");
+    assert (reopened.requests.length == 2);
+    reopened.clear_browsing_cache ();
+    yield library.run ((r) => {});
+    yield reopened.request ("video", "video_playlist", "PLfixture");
+    assert (reopened.requests.length == 3);
     var provider = new MusicFallbackProvider (library, fixture);
     var pane = new BrowsePane ("video", provider);
     var window = new Gtk.Window ();

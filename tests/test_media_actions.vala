@@ -112,8 +112,8 @@ private async void exercise (Adw.Application app) throws Error {
 
     // Recycled owners release their subscriptions and cancel queued state reads.
     bool blocked = true;
-    library.run.begin ((r) => { Thread.usleep (120000); }, null, (source, result) => {
-        try { library.run.end (result); blocked = false; } catch (Error e) { error ("Fixture worker failed"); }
+    library.run_read.begin ((r) => { Thread.usleep (120000); }, null, "fixture", (source, result) => {
+        try { library.run_read.end (result); blocked = false; } catch (Error e) { error ("Fixture worker failed"); }
     });
     Gtk.Box? recycled_owner = new Gtk.Box (Gtk.Orientation.VERTICAL, 0); content.append (recycled_owner);
     var recycled = new MediaLibraryActions (recycled_owner, service, song, "music", () => {});
@@ -126,8 +126,8 @@ private async void exercise (Adw.Application app) throws Error {
     // A destroyed header releases the parent's request count immediately; its
     // cancelled read can finish later without a second completion signal.
     blocked = true;
-    library.run.begin ((r) => { Thread.usleep (150000); }, null, (source, result) => {
-        try { library.run.end (result); blocked = false; } catch (Error e) { error ("Fixture worker failed"); }
+    library.run_read.begin ((r) => { Thread.usleep (150000); }, null, "fixture", (source, result) => {
+        try { library.run_read.end (result); blocked = false; } catch (Error e) { error ("Fixture worker failed"); }
     });
     MediaLikeButton? transient_like = new MediaLikeButton (service, song, "music");
     CreatorFollowButton? transient_follow = new CreatorFollowButton (service,

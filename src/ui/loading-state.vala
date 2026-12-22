@@ -37,16 +37,38 @@ namespace Anthology {
         }
     }
 
-    // Static placeholders follow the content geometry without animation or
-    // focusable controls. Real cards replace them only after a response arrives.
+    // Pulse the whole group together so the cards never shift or take focus.
     public class MediaSkeletons : Gtk.Box {
-        public MediaSkeletons (bool compact = false, int count = 6, bool square = false) {
+        private Adw.TimedAnimation pulse;
+        private ulong motion_handler;
+
+        private void sync_motion () {
+            if (get_settings ().gtk_enable_animations) pulse.play ();
+            else pulse.reset ();
+        }
+
+        public MediaSkeletons (bool compact = false, int count = 6, bool square = false, bool single_column = false) {
             Object (orientation: Gtk.Orientation.VERTICAL, spacing: 0);
             var placeholders = new Gtk.FlowBox ();
             placeholders.selection_mode = Gtk.SelectionMode.NONE; placeholders.homogeneous = true;
-            placeholders.min_children_per_line = 1; placeholders.max_children_per_line = compact ? 2 : 4;
+            placeholders.min_children_per_line = 1;
+            placeholders.max_children_per_line = single_column ? 1 : compact ? 2 : 4;
             placeholders.column_spacing = placeholders.row_spacing = compact ? 8 : 16;
             append (placeholders);
+            pulse = new Adw.TimedAnimation (this, 1.0, 0.58, 950,
+                new Adw.PropertyAnimationTarget (placeholders, "opacity"));
+            pulse.easing = Adw.Easing.EASE_IN_OUT_SINE;
+            pulse.alternate = true;
+            pulse.repeat_count = 0;
+            map.connect (() => {
+                motion_handler = get_settings ().notify["gtk-enable-animations"].connect (sync_motion);
+                sync_motion ();
+            });
+            unmap.connect (() => {
+                get_settings ().disconnect (motion_handler);
+                motion_handler = 0;
+                pulse.reset ();
+            });
             valign = Gtk.Align.START;
             margin_start = margin_end = 24; margin_top = margin_bottom = 12;
             can_target = can_focus = false;

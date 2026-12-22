@@ -48,6 +48,24 @@ namespace Anthology {
     public class LibraryService : Object {
         public Storage.Library library { get; private set; }
         public signal void changed ();
+        // Keep generic observers, but let views ignore unrelated refreshes.
+        internal string? change_mode;
+        internal int change_category = -1;
+        internal string? change_playlist;
+
+        private void publish (string section, int category, string? playlist = null) {
+            var previous_mode = change_mode;
+            var previous_category = change_category;
+            var previous_playlist = change_playlist;
+            change_mode = section;
+            change_category = category;
+            change_playlist = playlist;
+            changed ();
+            change_mode = previous_mode;
+            change_category = previous_category;
+            change_playlist = previous_playlist;
+        }
+
         public signal void sidebar_pins_changed ();
         public signal void playlist_changed (string mode, string id);
         public signal void playlist_refresh_started (string id);
@@ -160,7 +178,7 @@ namespace Anthology {
             like_operations++;
             try {
                 bool liked = false;
-                yield library.run ((r) => {
+                yield library.run_read ((r) => {
                     var media = r.catalog.find_media (item.id);
                     liked = r.catalog.is_liked (media == null ? "" : media.id, mode);
                 }, token ?? cancel);
@@ -186,7 +204,7 @@ namespace Anthology {
                 }, token);
                 if (!closing) {
                     media_like_changed (item.id, mode, enabled);
-                    changed ();
+                    publish (mode, 1);
                     if (receipt != null) action_completed (receipt);
                 }
             } finally { like_operations--; }
@@ -197,7 +215,7 @@ namespace Anthology {
             follow_operations++;
             try {
                 bool followed = false;
-                yield library.run ((r) => { followed = r.catalog.is_followed (item.id, item.kind); }, token ?? cancel);
+                yield library.run_read ((r) => { followed = r.catalog.is_followed (item.id, item.kind); }, token ?? cancel);
                 return followed;
             } finally { follow_operations--; }
         }
@@ -238,7 +256,7 @@ namespace Anthology {
         private void notify_follow (string id, string kind, bool enabled) {
             if (!enabled) foreach (var job in active.get_values ())
                 if (!job.mirror && job.service_id == id && job.mode == (kind == "artist" ? "music" : "video")) job.cancel.cancel ();
-            creator_follow_changed (id, kind, enabled); changed (); refresh.begin ();
+            creator_follow_changed (id, kind, enabled); publish (kind == "artist" ? "music" : "video", 0); refresh.begin ();
         }
 
         public async bool undo_action (LibraryActionReceipt receipt) throws Error {
@@ -265,7 +283,7 @@ namespace Anthology {
                 receipt.used = true;
                 if (!closing && restored) {
                     if (follows) notify_follow (receipt.service_id, receipt.mode, receipt.previous);
-                    else { media_like_changed (receipt.service_id, receipt.mode, receipt.previous); changed (); }
+                    else { media_like_changed (receipt.service_id, receipt.mode, receipt.previous); publish (receipt.mode, 1); }
                 }
                 return restored;
             } finally {
@@ -444,7 +462,7 @@ namespace Anthology {
             }
             active.remove (job.id);
             job.finish_home_wait ();
-            if (!closing) { changed (); pump (); }
+            if (!closing) { publish (job.mode, job.mirror ? 3 : 0, job.mirror ? job.id : null); pump (); }
         }
 
         private static bool valid_job (Storage.Repositories r, RefreshJob job) throws Error {
@@ -475,10 +493,14 @@ namespace Anthology {
         }
 
         public static MediaItem load_item (Storage.Repositories r, Storage.Media media, string mode) throws Error {
+            return from_creators (media, mode, r.catalog.creators_for_media (media.id));
+        }
+
+        internal static MediaItem from_creators (Storage.Media media, string mode, Storage.Creator[] linked) {
             var item = new MediaItem.from_media (media, mode);
             MediaItem[] creators = {};
             string linked_byline = "";
-            foreach (var creator in r.catalog.creators_for_media (media.id)) {
+            foreach (var creator in linked) {
                 if (creator.kind != (mode == "music" ? "artist" : "channel")) continue;
                 var display_creator = new MediaItem (creator.service_id, creator.kind, creator.name);
                 display_creator.artwork_uri = creator.artwork_uri;

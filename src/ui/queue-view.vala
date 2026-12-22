@@ -46,7 +46,7 @@ namespace Anthology {
         private async void read_watch_state () {
             try {
                 Storage.WatchState? state = null;
-                yield coordinator.library.run ((r) => { state = r.activity.watch_state (identity, mode); }, cancel);
+                yield coordinator.library.run_read ((r) => { state = r.activity.watch_state (identity, mode); }, cancel);
                 if (!cancel.is_cancelled () && card != null) card.set_watch_state (state);
             } catch (Error e) { if (!(e is IOError.CANCELLED)) PlaybackCoordinator.diagnostic (e); }
         }

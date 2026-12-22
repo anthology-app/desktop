@@ -327,6 +327,50 @@ namespace Anthology {
         private HashTable<string, BrowseFailure> browse_failures = new HashTable<string, BrowseFailure> (str_hash, str_equal);
         private HashTable<string, PendingBrowse> browse_pending = new HashTable<string, PendingBrowse> (str_hash, str_equal);
         private uint64 browse_clock;
+        public Storage.Library? snapshot_library { get; set; }
+        private uint pending_removals;
+
+        private async void discard_snapshots (string? scope) {
+            if (snapshot_library == null) return;
+            pending_removals++;
+            string? hash = scope == null ? null : Checksum.compute_for_string (ChecksumType.SHA256, scope);
+            try { yield snapshot_library.run ((r) => { r.state.forget_browse_snapshots (hash); }); }
+            catch (Error e) { /* Best effort while closing. */ }
+            finally { pending_removals--; }
+        }
+
+        // Extra provider fields can include transient data. Persist only
+        // normalized metadata that the detail UI knows how to display.
+        private const string[] SNAPSHOT_FIELDS = {
+            "items", "metadata", "title", "id", "name", "kind", "byline", "creators",
+            "artwork_uri", "is_live", "duration_seconds", "shorts_status", "view_count_text",
+            "published_text", "description", "unavailable", "upstream_id", "album_id", "album_title",
+            "complete", "continuation", "snapshot_safe", "source_count", "total_items", "release_type",
+            "albums", "singles", "related_artists", "monthly_listeners", "songs_playlist", "handle",
+            "subscriber_count_text", "video_count_text", "channel_tabs", "channel_sorts", "channel_tab", "channel_sort"
+        };
+
+        private static bool cacheable_metadata (Json.Node node, int depth = 0) {
+            if (depth > 6) return false;
+            if (node.get_node_type () == Json.NodeType.OBJECT) {
+                var obj = node.get_object ();
+                foreach (string field in obj.get_members ()) {
+                    if (!(field in SNAPSHOT_FIELDS) || !cacheable_metadata (obj.get_member (field), depth + 1)) return false;
+                }
+            } else if (node.get_node_type () == Json.NodeType.ARRAY) {
+                foreach (var child in node.get_array ().get_elements ())
+                    if (!cacheable_metadata (child, depth + 1)) return false;
+            }
+            return true;
+        }
+
+        private async void save_snapshot (string key, string scope, string json, int seconds) {
+            string hash = Checksum.compute_for_string (ChecksumType.SHA256, scope);
+            int64 expiry = get_real_time () + seconds * (int64) 1000000;
+            try { yield snapshot_library.run ((r) => { r.state.save_browse_snapshot (key, hash, json, expiry); }); }
+            catch (Error e) { /* Cache writes cannot fail a provider request. */ }
+        }
+
         private int64 video_retry_at;
         private int64 music_retry_at;
 
@@ -335,6 +379,7 @@ namespace Anthology {
         }
 
         public override void clear_browsing_cache () {
+            discard_snapshots.begin (null);
             browse_cache.remove_all ();
             foreach (var work in browse_pending.get_values ()) work.invalidated = true;
         }
@@ -345,6 +390,7 @@ namespace Anthology {
 
         public override void invalidate_browsing (string mode, string operation, string value) {
             string scope = browse_scope (mode, operation, value);
+            discard_snapshots.begin (scope);
             browse_cache.foreach_remove ((key, entry) => { return entry.scope == scope; });
             browse_failures.foreach_remove ((key, entry) => { return entry.scope == scope; });
             // Existing consumers may finish, but a later request must get a new
@@ -403,9 +449,32 @@ namespace Anthology {
         }
 
         private async void browse_once (PendingBrowse work, string key, string mode, string operation,
-                                       string value, Json.Object? options, bool background) {
+                                       string value, Json.Object? options, bool background, bool retry) {
             RequestLease? lease = null;
             try {
+                // Persist only public detail pages. Searches, watch activity,
+                // continuation requests and playback resolutions stay transient.
+                bool persist = snapshot_library != null && !background &&
+                    operation in new string[] {"artist", "album", "channel", "music_playlist", "video_playlist"} &&
+                    (options == null || !options.has_member ("continuation"));
+                if (persist && !retry && pending_removals == 0) {
+                    string? saved = null;
+                    int64 expiry = 0;
+                    try {
+                        yield snapshot_library.run_read ((r) => {
+                            saved = r.state.browse_snapshot (key, out expiry);
+                        }, work.cancel, "browse-snapshot");
+                        int64 remaining = expiry - get_real_time ();
+                        if (!work.invalidated && saved != null && remaining > 0 && remaining <= BROWSE_FRESH_SECONDS * (int64) 1000000) {
+                            ResultValidator.validate (parse_reply (saved), operation);
+                            work.json = saved;
+                            browse_cache[key] = new BrowseReply (work.scope, saved, get_monotonic_time () + remaining, ++browse_clock);
+                            trim_browsing ();
+                            return;
+                        }
+                    } catch (Error e) { /* Malformed or outdated entries are misses. */ }
+                    work.cancel.set_error_if_cancelled ();
+                }
                 // A playback recovery lookup shares caching/coalescing, but
                 // must not queue behind a subscription archive refresh.
                 if (operation != "music_alternatives") lease = yield RequestBudget.get_default ().acquire (work.cancel, background);
@@ -420,6 +489,8 @@ namespace Anthology {
                     int seconds = operation in new string[] {"video_search", "music_search", "search_suggestions", "music_alternatives", "related", "comments", "video_playlist", "music_playlist"} ? 300 : BROWSE_FRESH_SECONDS;
                     browse_cache[key] = new BrowseReply (work.scope, work.json, get_monotonic_time () + seconds * (int64) 1000000, ++browse_clock);
                     browse_failures.remove (key); trim_browsing ();
+                    if (persist && work.json.length <= 128 * 1024 && cacheable_metadata (node))
+                        save_snapshot.begin (key, work.scope, work.json, seconds);
                 }
             } catch (Error e) {
                 work.error = e;
@@ -453,7 +524,7 @@ namespace Anthology {
             string parameters = options_key (options);
             string key = Checksum.compute_for_string (ChecksumType.SHA256, scope + parameters);
             var cached = browse_cache[key];
-            if (cached != null) { cached.used = ++browse_clock; return parse_reply (cached.json); }
+            if (!explicit_retry && cached != null) { cached.used = ++browse_clock; return parse_reply (cached.json); }
             var work = browse_pending[key];
             if (work == null || work.cancel.is_cancelled ()) {
                 int64 now = get_monotonic_time ();
@@ -465,7 +536,7 @@ namespace Anthology {
                 // Snapshot caller options; changing a channel tab must not alter
                 // an earlier request which is still waiting for a network slot.
                 var snapshot = parse_reply (parameters);
-                browse_once.begin (work, key, mode, operation, value, snapshot, background);
+                browse_once.begin (work, key, mode, operation, value, snapshot, background, explicit_retry);
             } else if (!background) RequestBudget.get_default ().prioritize (work.cancel);
             work.users++;
             try {
