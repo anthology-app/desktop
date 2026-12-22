@@ -26,7 +26,7 @@ namespace Anthology {
         internal NativePlayer.playback_sample ();
         public int realize (Gtk.GLArea area);
         public void release_renderer (Gdk.GLContext context);
-        public bool render (Gtk.GLArea area);
+        public bool render (int width, int height);
         public bool needs_render ();
         public int command ([CCode (array_length = false, array_null_terminated = true)] string[] args);
         public int load (string url, string? audio, [CCode (array_length = false, array_null_terminated = true)] string[] headers, double start = 0, bool recording = false);
@@ -45,6 +45,10 @@ namespace Anthology {
         public double number (string property);
         public bool flag (string property);
         public bool has_subtitle_text ();
+        public unowned string hwdec ();
+        public unowned string? renderer ();
+        public unowned string? video_codec ();
+        public unowned string? audio_codec ();
         public unowned string decoder ();
         public void shutdown ();
     }

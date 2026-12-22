@@ -23,7 +23,8 @@ private async void exercise_priority () throws Error {
     order = {}; starts = {}; finished = 0;
     var budget = new RequestBudget ();
     var refresh = yield budget.acquire (null, true);
-    var promoted = new Cancellable ();
+    Cancellable? promoted = new Cancellable ();
+    var token = WeakRef (promoted);
     queued.begin (budget, 1, null, true);
     queued.begin (budget, 2, promoted, true);
     budget.prioritize (promoted);
@@ -33,6 +34,8 @@ private async void exercise_priority () throws Error {
     refresh.release ();
     while (finished < 3) { Timeout.add (10, () => { exercise_priority.callback (); return Source.REMOVE; }); yield; }
     assert (order.length == 3 && order[2] == 1);
+    promoted = null;
+    assert (token.get () == null); // A completed waiter must release its caller.
     for (int i = 1; i < starts.length; i++) assert (starts[i] - starts[i - 1] >= 249000);
 }
 
@@ -66,6 +69,20 @@ private async void exercise () throws Error {
     var cancelled = new Cancellable (); cancelled.cancel ();
     try { yield budget.acquire (cancelled); assert_not_reached (); }
     catch (IOError.CANCELLED expected) {}
+
+    // A cancelled wait must release the response and any retained texture.
+    PendingBrowse? browse = new PendingBrowse ("fixture");
+    ArtworkRequest? artwork = new ArtworkRequest ();
+    var browse_ref = WeakRef (browse);
+    var artwork_ref = WeakRef (artwork);
+    try { yield browse.wait (cancelled); assert_not_reached (); }
+    catch (IOError.CANCELLED expected) {}
+    try { yield artwork.wait (cancelled); assert_not_reached (); }
+    catch (IOError.CANCELLED expected) {}
+    browse = null;
+    artwork = null;
+    Idle.add (() => { exercise.callback (); return Source.REMOVE; }); yield;
+    assert (browse_ref.get () == null && artwork_ref.get () == null);
 }
 
 int main (string[] args) {

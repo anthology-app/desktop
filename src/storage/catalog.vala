@@ -1,18 +1,35 @@
 namespace Anthology.Storage {
     public class CatalogRepository : Object {
         private Database db;
+        // Queue restoration performs these three lookups for every occurrence.
+        // Reuse only the statements on this repository's SQLite worker.
+        private Sqlite.Statement? media_by_id;
+        private Sqlite.Statement? contexts_by_media;
+        private Sqlite.Statement? creators_by_media;
         internal const string MEDIA_COLUMNS = "id,created_at,modified_at,revision,service_id,kind,title,duration,is_live,artwork_uri,view_count_text,published_text,published_at,music_byline,video_byline";
         private const string CREATOR_COLUMNS = "id,created_at,modified_at,revision,service_id,kind,name,artwork_uri";
         internal CatalogRepository (Database db) { this.db = db; }
 
+        ~CatalogRepository () {
+            // Finalize statements before releasing the connection.
+            media_by_id = null;
+            contexts_by_media = null;
+            creators_by_media = null;
+        }
+
         private Media read_media (Sqlite.Statement row) throws Error {
             var media = new Media (row);
             if (db.media_contexts) {
-                var contexts = db.prepare ("SELECT mode,kind FROM media_contexts WHERE media_id=?", {media.id});
-                while (db.next (contexts)) {
-                    if (contexts.column_text (0) == "music") media.music_kind = contexts.column_text (1);
-                    else media.video_kind = contexts.column_text (1);
-                }
+                if (contexts_by_media == null)
+                    contexts_by_media = db.prepare ("SELECT mode,kind FROM media_contexts WHERE media_id=?");
+                unowned var contexts = contexts_by_media;
+                try {
+                    db.check (contexts.bind_text (1, media.id));
+                    while (db.next (contexts)) {
+                        if (contexts.column_text (0) == "music") media.music_kind = contexts.column_text (1);
+                        else media.video_kind = contexts.column_text (1);
+                    }
+                } finally { contexts.reset (); contexts.clear_bindings (); }
             }
             return media;
         }
@@ -82,9 +99,13 @@ namespace Anthology.Storage {
         }
 
         public Media get_media (string id) throws Error {
-            var row = db.prepare ("SELECT " + MEDIA_COLUMNS + " FROM media WHERE id=?", {id});
-            if (!db.next (row)) throw new StorageError.NOT_FOUND ("Media does not exist");
-            return read_media (row);
+            if (media_by_id == null)
+                media_by_id = db.prepare ("SELECT " + MEDIA_COLUMNS + " FROM media WHERE id=?");
+            try {
+                db.check (media_by_id.bind_text (1, id));
+                if (!db.next (media_by_id)) throw new StorageError.NOT_FOUND ("Media does not exist");
+                return read_media (media_by_id);
+            } finally { media_by_id.reset (); media_by_id.clear_bindings (); }
         }
 
         public Creator save_creator (string service_id, string kind, string name, string? artwork_uri = null) throws Error {
@@ -127,10 +148,14 @@ namespace Anthology.Storage {
         }
 
         public Creator[] creators_for_media (string media_id) throws Error {
-            var row = db.prepare ("SELECT " + CREATOR_COLUMNS + " FROM creators WHERE id IN " +
-                "(SELECT creator_id FROM media_creators WHERE media_id=?) ORDER BY name,id", {media_id});
+            if (creators_by_media == null)
+                creators_by_media = db.prepare ("SELECT " + CREATOR_COLUMNS + " FROM creators WHERE id IN " +
+                    "(SELECT creator_id FROM media_creators WHERE media_id=?) ORDER BY name,id");
             Creator[] result = {};
-            while (db.next (row)) result += new Creator (row);
+            try {
+                db.check (creators_by_media.bind_text (1, media_id));
+                while (db.next (creators_by_media)) result += new Creator (creators_by_media);
+            } finally { creators_by_media.reset (); creators_by_media.clear_bindings (); }
             return result;
         }
 

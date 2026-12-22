@@ -99,7 +99,34 @@ private async void exercise () throws Error {
         assert (view.widget.child_focus (Gtk.DirectionType.TAB_FORWARD));
         assert (Adw.StyleManager.get_default ().dark == (scheme == Adw.ColorScheme.FORCE_DARK));
     }
-    c.disconnect (handler); view.stop (); window.destroy ();
+    c.disconnect (handler);
+    // A bound song needs the full action model, but only the selected row
+    // needs a popover. Exercise both routes to creating it for the first time.
+    WeakRef previous_menu = WeakRef (null);
+    foreach (bool context in new bool[] {false, true}) {
+        var entry = new Storage.Entry ("fixture-song"); entry.id = Uuid.string_random ();
+        c.music.tracks = {new QueueTrack (entry, new MediaItem ("bbbbbbbbbbb", "song", "Queued song"))};
+        view.refresh ("music"); yield delay ();
+        assert (previous_menu.get () == null);
+        var options = first_menu (view.widget);
+        assert (options != null && options.get_mapped () && options.popover == null);
+        var card = options.get_ancestor (typeof (MediaCard)) as MediaCard;
+        previous_menu.set (card.menu);
+        if (context) assert (card.get_data<ContextMenu> ("context-menu").popup (10, 15));
+        else options.popup ();
+        yield delay ();
+        var popover = options.popover;
+        assert (popover != null && popover.get_mapped ());
+        if (context) assert (!popover.has_arrow);
+        assert (menu_label (popover, "Remove From Queue") != null);
+        options.popdown (); yield delay ();
+        assert (card.open_context_menu () && options.popover == popover && popover.has_arrow);
+        options.popdown (); yield delay ();
+    }
+    c.music.tracks = {};
+    view.refresh ("music"); yield delay ();
+    assert (previous_menu.get () == null);
+    view.stop (); window.destroy ();
     // These detached scale fixtures deliberately have no persistent queue rows.
     c.video.tracks = {}; yield c.close (); yield library.close ();
     foreach (string suffix in new string[] {"", "-wal", "-shm"}) FileUtils.unlink (path + suffix);

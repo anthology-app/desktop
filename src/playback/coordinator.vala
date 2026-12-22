@@ -95,15 +95,34 @@ namespace Anthology {
         private int64 progress_time;
         private int progress_ticks;
         private int recovery_attempts;
+        private string? decoder_entry;
+        private DecoderFallback decoder_limit;
         private int handoff_writes;
         public CommunityService community { get; private set; }
         private Cancellable sponsor_cancel = new Cancellable ();
-        private SponsorSegment[] sponsor_segments = {};
+        public uint64 sponsor_revision { get; private set; }
+        public SponsorSegment[] sponsor_segments { get; private set; default = {}; }
+        public MediaItem? pending_item { get; private set; }
+        public string? pending_mode { get; private set; }
+        public string[] subtitle_labels { get; private set; default = {}; }
+        public int recovery_count { get { return recovery_attempts; } }
+        public bool recovering { get { return recovery_timer != 0 || awaiting_network ||
+            (recovery_attempts > 0 && !loaded && playback_error == "" && !stopped_explicitly); } }
         public double highlight_position { get; private set; default = -1; }
         private string sponsor_identity = "";
         private string sponsor_options = "";
+        private string manual_options = "";
+        private SponsorSegment[] raw_segments = {};
+        private double sponsor_duration;
         private uint sponsor_tick;
-        private int64 last_sponsor_seek;
+        private SponsorSegment[] automatic_segments = {};
+        private SponsorSegment[] manual_segments = {};
+        private string? sponsor_entry;
+        private double suppress_until = -1;
+        private double undo_position = -1;
+        private double manual_target = -1;
+        private uint64 sponsor_action_id;
+        public signal void sponsor_action (uint64 serial, string? category, bool undo);
         public MediaItem? current_item { get {
             var q = queue (mode);
             int i = q.index ();
@@ -168,6 +187,9 @@ namespace Anthology {
         private bool desired_paused;
         private bool suspended;
         private bool wake_playback;
+        private bool wake_retry;
+        private bool resolving_retry;
+        private double retry_duration;
         private bool awaiting_network;
         private bool stopped_explicitly;
         private bool play_recorded;
@@ -181,7 +203,14 @@ namespace Anthology {
         private string chapter_identity = "";
         private Json.Array? chapters;
 
-        internal Json.Array? chapters_for (MediaItem item) {
+        internal void publish_chapters (string id, Json.Array available) {
+            if (closing || current_item?.id != id || chapter_identity == id) return;
+            chapter_identity = id;
+            chapters = available;
+            changed ();
+        }
+
+        public Json.Array? chapters_for (MediaItem item) {
             return chapter_identity == item.id ? chapters : null;
         }
 
@@ -197,9 +226,9 @@ namespace Anthology {
             if (cache_playback) this.preloader.music_cache = music_cache;
             this.community = community ?? new CommunityService (library);
             this.community.changed.connect (() => {
-                update_sponsors ();
-                update_sponsor_timer ();
+                if (update_sponsors (true)) changed ();
             });
+            backend.transport_changed.connect (update_sponsor_timer);
             backend.loaded.connect (() => {
                 if (closing || !opening || load_selection != selection_generation || current_item == null) return;
                 trace_startup ("file-loaded");
@@ -217,6 +246,7 @@ namespace Anthology {
                 var item = current_item;
                 if (closing || !loaded || load_selection != selection_generation || item == null) return;
                 apply_resume ();
+                if (playback_has_restart) update_sponsor_timer ();
                 if (!playback_has_restart) {
                     playback_has_restart = true;
                     if (mode == "music") consecutive_autoplay_skips = 0;
@@ -261,7 +291,8 @@ namespace Anthology {
                     (!loading_suggestions || ready_music_fallback () != null)) {
                     pending_end = false; advance.begin (true);
                 }
-                if (!busy && !closing) { update_preloads (); prepare_handoff (); update_sponsors (); fill_autoplay.begin (); }
+                if (!closing) update_sponsors ();
+                if (!busy && !closing) { update_preloads (); prepare_handoff (); fill_autoplay.begin (); }
                 update_sponsor_timer ();
             });
             backend.subtitle_failed.connect (() => { message (_("This subtitle track is unavailable")); });
@@ -319,6 +350,19 @@ namespace Anthology {
             }
         }
 
+        // mpv normally recovers within the stream. If output fails after a
+        // hardware frame, reopen this occurrence at most once per lower tier.
+        // hwdec-current can already be unavailable when END_FILE arrives.
+        private bool lower_decoder () {
+            if (!hardware_acceleration || !loaded || mode != "video" ||
+                decoder_entry != video.current || decoder_limit == DecoderFallback.SOFTWARE) return false;
+            string method = backend.hardware_decoder;
+            if (method == "no" || method == "") return false;
+            decoder_limit = method.has_suffix ("-copy") || decoder_limit == DecoderFallback.COPY ?
+                DecoderFallback.SOFTWARE : DecoderFallback.COPY;
+            return true;
+        }
+
         private void handle_failure (PlaybackFailure reason) {
             if (closing || load_selection != selection_generation || (!loaded && !opening)) return;
             if (busy) { pending_failure = reason; return; }
@@ -326,6 +370,7 @@ namespace Anthology {
                 reason.to_string (), backend.buffered_seconds);
             if (loaded) {
                 last_position = playback_position ();
+                retry_duration = backend.seekable ? backend.duration : 0;
                 desired_paused = backend.paused;
             }
             bool bad_local_source = (local_playback || active_cache_uri != null ||
@@ -338,9 +383,11 @@ namespace Anthology {
             if (bad_local_source && (active_cache_uri != null || active_preload != null))
                 rejected_cache_item = current_item?.id;
             bool selected_download = current_download_job () != null;
-            bool retryable = !selected_download && (bad_local_source || reason in new PlaybackFailure[] {
+            bool decoder_retry = reason == PlaybackFailure.VIDEO_OUTPUT && !suspended &&
+                recovery_attempts < 3 && lower_decoder ();
+            bool retryable = decoder_retry || (!selected_download && (bad_local_source || reason in new PlaybackFailure[] {
                 PlaybackFailure.NETWORK, PlaybackFailure.EXPIRED_STREAM, PlaybackFailure.NORMALIZATION
-            });
+            }));
             if (!suspended && recovery_attempts > 0 && recovery_attempts < 3 &&
                 (reason == PlaybackFailure.NETWORK || reason == PlaybackFailure.EXPIRED_STREAM)) step_down_quality ();
             loaded = opening = false;
@@ -413,12 +460,13 @@ namespace Anthology {
         }
 
         private void apply_resume () {
-            if (!loaded || resume <= 0) return;
+            if (!loaded || (resume <= 0 && !pending_resume_seek)) return;
             if (starting_at_position) {
                 resume = 0;
                 return;
             }
             if (!backend.seekable) return;
+            pending_resume_seek = false;
             double target = resume; resume = 0;
             backend.seek (target); seeked (target);
         }
@@ -521,7 +569,6 @@ namespace Anthology {
             uint delay = recovery_attempts == 0 ? 0 : recovery_attempts == 1 ? 1000 : 3000;
             recovery_attempts++;
             status_text = lowering_from >= 0 ? _("Trying a lower video quality…") : _("Playback interrupted. Reconnecting…");
-            changed ();
             if (delay == 0 && !busy) { retry.begin (true); return; }
             recovery_timer = Timeout.add (uint.max (10, delay), () => {
                 if (busy && !closing && !suspended) return Source.CONTINUE;
@@ -529,6 +576,7 @@ namespace Anthology {
                 if (!busy && !closing && !suspended) retry.begin (true);
                 return Source.REMOVE;
             });
+            changed ();
         }
 
         private void clear_handoff () {
@@ -584,7 +632,8 @@ namespace Anthology {
             awaiting_network = false; recovery_attempts = 0;
             activity_override_id = activity_override_mode = null;
             subtitles = {}; subtitle_languages = {}; selected_subtitle = 0;
-            captions_changed ({_("Subtitles off")});
+            subtitle_labels = {_("Subtitles off")};
+            captions_changed (subtitle_labels);
             finish_handoff.begin (previous, duration, music.snapshot (), overridden || !previous_started);
         }
 
@@ -603,7 +652,15 @@ namespace Anthology {
         public PlaybackQueue queue (string section) { return section == "music" ? music : video; }
 
         private bool starting_at_position;
+        private bool pending_resume_seek;
         private void begin_native_open (bool handoff = false) {
+            string? entry = queue (mode).current;
+            if (entry != decoder_entry) {
+                decoder_entry = entry;
+                decoder_limit = DecoderFallback.NONE;
+            }
+            backend.decoder_fallback (decoder_limit);
+            pending_resume_seek = false;
             starting_at_position = !handoff && backend.prepare_start (resume);
             load_selection = selection_generation;
             playback_has_restart = false;
@@ -1000,6 +1057,8 @@ namespace Anthology {
                 backend.stop ();
                 mode = section;
                 q.select (index, previous);
+                clear_sponsor_action ();
+                suppress_until = -1;
                 var selected = q.tracks[index];
                 if (section == "music") note_music_selection (selected, automatic);
                 play_recorded = false;
@@ -1542,6 +1601,7 @@ namespace Anthology {
         private async PreparedSelection? prepare_switch (string section, MediaItem item, string? job, bool paused) {
             if (!loaded || mode == section || paused || backend.paused || suspended || job != null) return null;
             var token = new Cancellable ();
+            pending_item = item; pending_mode = section;
             resolution_cancel = token;
             ulong handler = cancel.connect (() => { token.cancel (); });
             var prepared = new PreparedSelection ();
@@ -1577,6 +1637,7 @@ namespace Anthology {
             } finally {
                 if (handler != 0) cancel.disconnect (handler);
                 resolution_cancel = null;
+                pending_item = null; pending_mode = null;
                 status_text = "";
             }
             return prepared;
@@ -1607,7 +1668,8 @@ namespace Anthology {
             changed ();
             selected_subtitle = 0;
             subtitle_languages = {};
-            captions_changed ({_("Subtitles off")});
+            subtitle_labels = {_("Subtitles off")};
+            captions_changed (subtitle_labels);
             subtitles = {};
             local_playback = false; local_fingerprint = null;
             remote_on_demand_video = false;
@@ -1746,6 +1808,7 @@ namespace Anthology {
                 }
             }
             selected_subtitle = preferred_subtitle ();
+            subtitle_labels = labels;
             captions_changed (labels);
             if (cache_playback && !direct_audio && operation == "resolve_music" && active_preload == null && rejected_cache_item != item.id)
                 active_cache_uri = yield music_cache.stream_uri (item, result);
@@ -1781,7 +1844,7 @@ namespace Anthology {
             }
             int previous_height = lowering_from;
             lowering_from = -1;
-            busy = true; changed ();
+            busy = true;
             desired_paused = paused ?? (loaded ? backend.paused : desired_paused);
             if (loaded) last_position = playback_position ();
             resume = last_position;
@@ -1791,6 +1854,8 @@ namespace Anthology {
             pending_end = false; pending_failure = null;
             backend.stop ();
             queue (mode).seconds = resume;
+            resolving_retry = automatic;
+            changed ();
             try {
                 yield persist (mode);
                 if (serial != selection_generation) throw new IOError.CANCELLED ("Selection superseded");
@@ -1806,6 +1871,7 @@ namespace Anthology {
                 }
             }
             catch (Error e) { report (e); }
+            resolving_retry = false;
             busy = false; changed ();
         }
 
@@ -2084,6 +2150,14 @@ namespace Anthology {
         public async void configure_hardware (bool enabled) throws Error {
             yield library.run ((r) => { r.state.set_setting ("hardware_decoding", enabled ? "true" : "false"); }, cancel);
             hardware_acceleration = enabled; backend.hardware_decoding (enabled);
+            // Disabling hardware already forces software in the backend.
+            // Keep the pending tier so transport commands still target this
+            // retry and re-enabling cannot repeat a failed decoder.
+            if (!enabled && !decoder_recovering) {
+                decoder_limit = DecoderFallback.NONE;
+                backend.decoder_fallback (decoder_limit);
+            }
+            changed ();
         }
 
         public async void configure_music_normalization (bool enabled) throws Error {
@@ -2139,63 +2213,150 @@ namespace Anthology {
             preloader.update (items, mode == "music");
         }
 
-        private void update_sponsors () {
+        private bool update_sponsors (bool preferences = false) {
+            if (!community.sponsorblock && sponsor_identity == "") return false;
+            // Keep metadata across quality changes on the same occurrence.
             var item = current_item;
-            string identity = community.sponsorblock && loaded && mode == "video" && item != null && !item.live ? item.id : "";
+            string identity = community.sponsorblock && mode == "video" && item != null && !item.live &&
+                (loaded || ((busy || opening || recovering) && video.current == sponsor_entry)) ? item.id : "";
+            string? entry = identity == "" ? null : video.current;
+            bool same = identity == sponsor_identity && sponsor_entry == entry;
+            if (same && !preferences) {
+                if (loaded && raw_segments.length > 0 && sponsor_duration != backend.duration) filter_segments ();
+                return false;
+            }
             string options = string.joinv (",", community.skip_categories) + ":" + community.highlights.to_string ();
-            if (identity == sponsor_identity && options == sponsor_options) return;
-            sponsor_identity = identity; sponsor_options = options;
+            string manual = string.joinv (",", community.manual_categories);
+            if (same && options == sponsor_options) {
+                if (manual == manual_options) return false;
+                manual_options = manual;
+                clear_sponsor_action ();
+                filter_segments ();
+                return true;
+            }
+            sponsor_identity = identity; sponsor_options = options; sponsor_entry = entry; manual_options = manual;
             sponsor_cancel.cancel (); sponsor_cancel = new Cancellable ();
-            sponsor_segments = {}; last_sponsor_seek = 0; highlight_position = -1;
+            raw_segments = {}; sponsor_segments = {}; automatic_segments = {}; manual_segments = {};
+            sponsor_revision++;
+            clear_sponsor_action ();
+            suppress_until = highlight_position = -1;
             if (identity != "") load_sponsors.begin (identity, sponsor_cancel);
+            return true;
         }
 
-        private bool sponsor_playback_active () {
-            return !closing && !suspended && !busy && loaded && playback_has_restart &&
-                mode == "video" && sponsor_identity != "" && community.sponsorblock &&
-                !desired_paused && !backend.paused && !backend.buffering && backend.seekable;
+        private bool sponsor_media_current () {
+            return !closing && !suspended && loaded && playback_has_restart && (!busy || preparing_switch) &&
+                mode == "video" && sponsor_identity != "" && current_item?.id == sponsor_identity &&
+                video.current == sponsor_entry && community.sponsorblock && backend.seekable;
         }
 
+        private void clear_sponsor_action () {
+            if (manual_target < 0 && undo_position < 0) return;
+            manual_target = undo_position = -1;
+            sponsor_action (++sponsor_action_id, null, false);
+        }
+
+        public void activate_sponsor_action (uint64 serial) {
+            if (serial != sponsor_action_id || !sponsor_media_current ()) return;
+            double target = undo_position;
+            if (manual_target >= 0) {
+                target = CommunityService.skip_target (manual_segments, backend.position, backend.duration);
+                if (target <= backend.position || target != manual_target) return;
+            }
+            clear_sponsor_action ();
+            if (target >= 0) seek_loaded (target);
+        }
+
+        public void jump_highlight () {
+            if (!sponsor_media_current () || highlight_position < 0) return;
+            double next = double.MAX;
+            double position = backend.position;
+            foreach (var segment in sponsor_segments)
+                if (segment.action == "poi" && segment.start > position + 0.25) next = double.min (next, segment.start);
+            seek (next == double.MAX ? highlight_position : next);
+        }
+
+        // Wake at the next boundary. A seek, speed change or buffering event
+        // invalidates that prediction. Recheck mpv's clock before acting.
         private void update_sponsor_timer () {
-            if (sponsor_playback_active ()) {
-                foreach (var segment in sponsor_segments) {
-                    if (segment.action != "skip") continue;
-                    if (sponsor_tick == 0) sponsor_tick = Timeout.add (250, skip_sponsor);
-                    return;
-                }
-            }
             if (sponsor_tick != 0) { Source.remove (sponsor_tick); sponsor_tick = 0; }
+            if (sponsor_segments.length == 0 || !sponsor_media_current () ||
+                desired_paused || backend.paused || backend.buffering) return;
+            double position = backend.position;
+            if (!position.is_finite ()) return;
+            double boundary = double.MAX;
+            foreach (var segment in automatic_segments)
+                if (segment.end > position && segment.end > suppress_until) boundary = double.min (boundary, segment.start);
+            if (manual_target >= 0) boundary = double.min (boundary, manual_target);
+            else foreach (var segment in manual_segments)
+                if (segment.end > position) boundary = double.min (boundary, segment.start);
+            if (boundary == double.MAX) return;
+            double delay = (boundary - position) * 1000 / backend.playback_rate.clamp (0.25, 2);
+            sponsor_tick = Timeout.add ((uint) delay.clamp (40, 86400000), check_sponsor);
         }
 
-        private bool skip_sponsor () {
-            if (!sponsor_playback_active ()) {
-                sponsor_tick = 0;
-                return Source.REMOVE;
-            }
-            if (get_monotonic_time () - last_sponsor_seek > 1000000) {
-                double position = backend.position;
-                double target = CommunityService.skip_target (sponsor_segments, position, backend.duration);
-                if (position.is_finite () && target > position) {
-                    last_sponsor_seek = get_monotonic_time ();
-                    seek (target); message (_("Skipped a SponsorBlock segment"));
+        private bool check_sponsor () {
+            sponsor_tick = 0;
+            if (!sponsor_media_current () || desired_paused || backend.paused || backend.buffering) return Source.REMOVE;
+            double position = backend.position;
+            double target = CommunityService.skip_target (automatic_segments, position, backend.duration);
+            if (target > position && target > suppress_until) {
+                clear_sponsor_action ();
+                // A failed or imprecise seek must never issue the same skip again.
+                suppress_until = target;
+                undo_position = position;
+                foreach (var segment in automatic_segments) {
+                    if (segment.start <= position && position < segment.end) {
+                        sponsor_action (++sponsor_action_id, segment.category, true);
+                        break;
+                    }
                 }
+                seek_loaded (target);
+            } else {
+                target = CommunityService.skip_target (manual_segments, position, backend.duration);
+                if (manual_target >= 0 && target != manual_target) clear_sponsor_action ();
+                if (target > position && manual_target < 0) {
+                    clear_sponsor_action ();
+                    manual_target = target;
+                    foreach (var segment in manual_segments) {
+                        if (segment.start <= position && position < segment.end) {
+                            sponsor_action (++sponsor_action_id, segment.category, false);
+                            break;
+                        }
+                    }
+                }
+                update_sponsor_timer ();
             }
-            return Source.CONTINUE;
+            return Source.REMOVE;
         }
 
         private async void load_sponsors (string id, Cancellable token) {
             try {
                 var segments = yield community.sponsors (id, token);
-                if (!closing && !token.is_cancelled () && sponsor_identity == id) {
-                    sponsor_segments = segments;
-                    foreach (var segment in segments) {
-                        if (segment.action != "poi" || segment.start >= backend.duration ||
-                            (segment.duration > 0 && (segment.duration - backend.duration).abs () > 2)) continue;
-                        if (highlight_position < 0 || segment.start < highlight_position) highlight_position = segment.start;
-                    }
-                    update_sponsor_timer ();
-                }
+                if (closing || token.is_cancelled () || sponsor_identity != id) return;
+                raw_segments = segments;
+                filter_segments ();
+                changed ();
             } catch (Error ignored) {}
+        }
+
+        private void filter_segments () {
+            sponsor_duration = backend.duration;
+            automatic_segments = {}; manual_segments = {};
+            SponsorSegment[] valid = {};
+            double first = -1;
+            foreach (var segment in raw_segments) {
+                if (sponsor_duration <= 0 || segment.end > sponsor_duration || segment.start >= sponsor_duration ||
+                    (segment.duration > 0 && (segment.duration - sponsor_duration).abs () > 2)) continue;
+                valid += segment;
+                if (segment.action == "poi") {
+                    if (first < 0 || segment.start < first) first = segment.start;
+                } else if (segment.category in community.manual_categories) manual_segments += segment;
+                else automatic_segments += segment;
+            }
+            highlight_position = first;
+            sponsor_segments = valid;
+            sponsor_revision++;
         }
 
         private uint preferred_subtitle () {
@@ -2241,8 +2402,29 @@ namespace Anthology {
 
         public void show_helper_diagnostics () { helper_diagnostics_requested (); }
 
-        public void pause () { set_paused (!backend.paused); }
+        // A stopped mpv instance no longer reflects transport intent. Only
+        // redirect commands while retrying the same occurrence.
+        private bool retrying_current () {
+            return !closing && !suspended && !loaded && !preparing_switch &&
+                recovery_attempts > 0 && load_selection == selection_generation &&
+                current_item != null && (recovery_timer != 0 || resolving_retry || opening);
+        }
+
+        public bool decoder_recovering { get {
+            return decoder_limit != DecoderFallback.NONE && retrying_current () && decoder_entry == video.current;
+        } }
+        public bool transport_paused { get { return loaded ? backend.paused : !decoder_recovering || desired_paused; } }
+        public double transport_duration { get { return loaded ? backend.duration : decoder_recovering ? retry_duration : 0; } }
+        public double transport_position { get { return loaded ? backend.position : decoder_recovering ? last_position : 0; } }
+        public bool can_seek { get { return !closing && (loaded ? !busy && backend.seekable : decoder_recovering && retry_duration > 0 && !current_item.live); } }
+
+        public void pause () { set_paused (!(retrying_current () ? desired_paused : backend.paused)); }
         public void set_paused (bool value) {
+            if (retrying_current ()) {
+                desired_paused = value;
+                changed ();
+                return;
+            }
             if (closing || suspended || !loaded) return;
             if (busy) {
                 if (!value || !preparing_switch) return;
@@ -2257,18 +2439,38 @@ namespace Anthology {
             });
         }
         public void seek (double seconds) {
-            if (loaded && !busy && !closing && backend.seekable && seconds.is_finite ()) {
-                double target = double.max (0, seconds);
-                if (backend.duration > 0) target = double.min (target, backend.duration);
-                resume = 0;
-                cancel_quality_change ();
-                backend.seek (target); seeked (target);
-                reset_progress ();
-                watch_buffering ();
+            if (!can_seek || !seconds.is_finite ()) return;
+            clear_sponsor_action ();
+            // An explicit seek into a skipped range means the viewer wants to watch it.
+            double end = CommunityService.skip_target (automatic_segments, seconds, transport_duration);
+            suppress_until = end > seconds ? end : -1;
+            if (decoder_recovering) {
+                double target = seconds.clamp (0, retry_duration);
+                // A file-specific start offset may already be in flight.
+                pending_resume_seek = opening;
+                starting_at_position = false;
+                resume = last_position = queue (mode).seconds = target;
+                changed ();
+                return;
             }
+            seek_loaded (seconds);
+        }
+
+        // SponsorBlock may seek the outgoing item during resolution, after
+        // validating both its media ID and queue occurrence. User seeks stay gated.
+        private void seek_loaded (double seconds) {
+            double target = double.max (0, seconds);
+            if (backend.duration > 0) target = double.min (target, backend.duration);
+            resume = 0; pending_resume_seek = false;
+            cancel_quality_change ();
+            backend.seek (target); seeked (target);
+            reset_progress ();
+            watch_buffering ();
+            update_sponsor_timer ();
         }
 
         public async void play_pause () {
+            if (decoder_recovering) { pause (); return; }
             if (closing || (busy && !preparing_switch) || suspended) return;
             if (loaded) { pause (); return; }
             yield play_queue (mode);
@@ -2311,7 +2513,7 @@ namespace Anthology {
         }
 
         private void stop_backend () {
-            loaded = false; opening = false; awaiting_network = false; wake_playback = false;
+            loaded = false; opening = false; awaiting_network = false; wake_playback = wake_retry = false;
             pending_end = false; pending_failure = null;
             playback_has_restart = false;
             startup_started = 0; status_text = "";
@@ -2359,19 +2561,22 @@ namespace Anthology {
             update_sponsor_timer ();
             if (sleeping) {
                 cancel_video_autoplay ();
+                wake_retry = recovery_timer != 0;
+                wake_playback = wake_retry || (loaded && !backend.paused) || ((busy || opening) && !desired_paused);
                 cancel_recovery (); clear_handoff ();
-                wake_playback = (loaded && !backend.paused) || ((busy || opening) && !desired_paused);
                 desired_paused = loaded ? backend.paused : desired_paused;
                 if (loaded) backend.set_paused (true);
                 try { yield checkpoint (true); } catch (Error e) { diagnostic (e); }
             } else if (wake_playback) {
-                wake_playback = false;
+                uint64 serial = selection_generation;
+                bool resume_retry = wake_retry;
+                wake_playback = wake_retry = false;
                 while (busy && !closing) {
                     Timeout.add (10, () => { prepare_for_sleep.callback (); return Source.REMOVE; }); yield;
                 }
-                if (!closing && !suspended && current_item != null) {
+                if (!closing && !suspended && serial == selection_generation && current_item != null) {
                     // Re-resolve expired URLs after wake, preserving the last position.
-                    yield retry (false, false);
+                    yield retry (resume_retry, resume_retry && desired_paused);
                 }
             }
             changed ();
@@ -2486,7 +2691,7 @@ namespace Anthology {
             } finally { saving = false; }
         }
 
-        public async bool edit_watch_state (MediaItem item, string section, string action) {
+        public async bool edit_watch_state (MediaItem item, string section, string action, Cancellable? token = null) {
             if (closing || busy || item.kind != "video" || item.live || item.unavailable ||
                 !(section in new string[] {"video", "music"}) || !(action in new string[] {"watched", "unwatched", "reset"})) return false;
             busy = true; changed ();
@@ -2495,7 +2700,7 @@ namespace Anthology {
                 yield library.run ((r) => {
                     var media = r.catalog.find_media (item.id) ?? LibraryService.save_item (r, item, section);
                     r.activity.edit_watch_state (media.id, section, action);
-                });
+                }, token);
                 var q = queue (section);
                 int index = q.index ();
                 if (index >= 0 && q.tracks[index].item.id == item.id) q.seconds = 0;
@@ -2511,7 +2716,8 @@ namespace Anthology {
                 library.history_changed ();
                 if (recommendations != null) recommendations.changed ();
                 return true;
-            } catch (Error e) { diagnostic (e); message (_("Could not update watch status")); return false; }
+            } catch (IOError.CANCELLED e) { return false; }
+            catch (Error e) { diagnostic (e); message (_("Could not update watch status")); return false; }
             finally { busy = false; changed (); }
         }
 

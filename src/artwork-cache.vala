@@ -11,7 +11,12 @@ namespace Anthology {
         private Soup.Session session = new Soup.Session.with_options ("timeout", 15, "max-conns", 4,
             "max-conns-per-host", 4, "user-agent", "Anthology", null);
 
+        private int64 thumbnail_retry;
+
         public virtual async ArtworkResponse fetch (string uri, string? etag, string? modified, Cancellable cancel) throws Error {
+            bool thumbnail = uri.has_prefix ("https://dearrow-thumb.ajay.app/");
+            if (thumbnail && get_monotonic_time () < thumbnail_retry)
+                throw new IOError.BUSY ("Community thumbnails rate limited");
             var transfer = new Cancellable ();
             ulong handler = cancel.connect (() => { transfer.cancel (); });
             uint deadline = Timeout.add_seconds (20, () => { transfer.cancel (); return Source.REMOVE; });
@@ -23,6 +28,10 @@ namespace Anthology {
                 if (modified != null) message.request_headers.replace ("If-Modified-Since", modified);
                 var stream = yield session.send_async (message, Priority.DEFAULT, transfer);
                 try {
+                    if (thumbnail && (message.status_code == 429 || message.status_code == 503)) {
+                        int64 delay = CommunityService.retry_delay (message.response_headers.get_one ("Retry-After"));
+                        thumbnail_retry = int64.max (thumbnail_retry, get_monotonic_time () + delay * TimeSpan.SECOND);
+                    }
                     var result = new ArtworkResponse ();
                     result.etag = validator (message.response_headers.get_one ("ETag"));
                     result.modified = validator (message.response_headers.get_one ("Last-Modified"));
@@ -79,41 +88,20 @@ namespace Anthology {
         }
     }
 
-    private class ArtworkRequest : Object {
-        public signal void completed ();
+    private class ArtworkRequest : ProviderCompletion {
         public Cancellable cancel = new Cancellable ();
         public Gdk.Texture? texture;
         public Error? error;
         public int waiters;
         public bool background;
-        public bool done;
         public uint64 generation;
-
-        public async void wait (Cancellable? caller) throws Error {
-            if (done) return;
-            // Both completion and cancellation resume on the caller's main context.
-            bool queued = false;
-            SourceFunc wake = () => {
-                if (!queued) {
-                    queued = true;
-                    Idle.add (() => { wait.callback (); return Source.REMOVE; });
-                }
-                return Source.REMOVE;
-            };
-            ulong completion = completed.connect (() => { wake (); });
-            ulong cancellation = caller == null ? 0 : caller.connect (() => { wake (); });
-            if (done) wake ();
-            yield;
-            disconnect (completion);
-            if (caller != null && cancellation != 0) caller.disconnect (cancellation);
-            if (caller != null) caller.set_error_if_cancelled ();
-        }
     }
 
     // Only public artwork is persisted. Metadata contains validators and timestamps,
     // never URLs, cookies, headers for media streams, or provider response blobs.
     public class ArtworkCache : Object {
         public const int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+        private const int MAX_DECODES = 4;
         public const int MAX_MEMORY_IMAGES = 64;
         public const int64 MAX_MEMORY_BYTES = 32 * 1024 * 1024;
         private const int64 MAX_DISK_BYTES = 2L * 1024 * 1024 * 1024;
@@ -126,6 +114,8 @@ namespace Anthology {
         private static Queue<ArtworkEntry>? memory_order;
         private static int64 memory_bytes;
         private static int active;
+        private static int decoding;
+        private static Queue<ProviderCompletion>? decode_waiters;
         private static int extracting_downloads;
         private static uint64 generation;
         private static bool disk_busy;
@@ -161,7 +151,7 @@ namespace Anthology {
         private static File image_file (string uri, bool metadata = false) {
             string name = image_name (uri);
             if (metadata) name = name.substring (0, 64) + ".meta";
-            return File.new_for_path (Path.build_filename (directory (), name));
+            return Storage.FileSafety.local_file (Path.build_filename (directory (), name));
         }
 
         private static bool cache_name (string name, string suffix = ".image") {
@@ -192,9 +182,34 @@ namespace Anthology {
             finally { try { yield stream.close_async (Priority.DEFAULT, null); } catch (Error ignored) {} }
         }
 
-        private static async Gdk.Texture decode (Bytes bytes, Cancellable cancel) throws Error {
-            var pixbuf = yield new Gdk.Pixbuf.from_stream_at_scale_async (new MemoryInputStream.from_bytes (bytes), 512, 512, true, cancel);
-            return Gdk.Texture.for_pixbuf (pixbuf);
+        internal static async Gdk.Texture decode (Bytes bytes, Cancellable cancel, int size = 512) throws Error {
+            cancel.set_error_if_cancelled ();
+            // Artwork, desktop validation and preview sheets share the same worker limit.
+            ProviderCompletion? waiter = null;
+            try {
+                if (decoding < MAX_DECODES) decoding++;
+                else {
+                    if (decode_waiters == null) decode_waiters = new Queue<ProviderCompletion> ();
+                    waiter = new ProviderCompletion ();
+                    decode_waiters.push_tail (waiter);
+                    yield waiter.wait (cancel);
+                }
+
+                // Even the async Pixbuf loader can synchronously contact GVfs when
+                // deleting its temporary file. Keep the entire loader on a worker.
+                Gdk.Pixbuf? pixbuf = null;
+                yield Storage.FileSafety.run (() => {
+                    var stream = new MemoryInputStream.from_bytes (bytes);
+                    pixbuf = new Gdk.Pixbuf.from_stream_at_scale (stream, size, size, true, cancel);
+                }, cancel);
+                cancel.set_error_if_cancelled ();
+                return Gdk.Texture.for_pixbuf (pixbuf);
+            } finally {
+                // A wakeup transfers the slot, even if cancellation races with it.
+                if (waiter != null && !waiter.done) decode_waiters.remove (waiter);
+                else if (decode_waiters != null && !decode_waiters.is_empty ()) decode_waiters.pop_head ().mark_completed ();
+                else decoding--;
+            }
         }
 
         // Desktop metadata can only reuse an existing, decodable raster image.
@@ -226,9 +241,22 @@ namespace Anthology {
             prune.begin ();
         }
 
+        // Stale artwork may be revalidating after its last visible consumer
+        // has gone away. A preference change must also revoke these requests.
+        internal static void cancel_community () {
+            if (requests == null) return;
+            requests.foreach_remove ((uri, job) => {
+                if (!uri.has_prefix ("https://dearrow-thumb.ajay.app/")) return false;
+                job.cancel.cancel ();
+                return true;
+            });
+        }
+
         public static void release_memory () {
             if (textures != null) textures.remove_all ();
-            if (memory_order != null) memory_order.clear ();
+            // Queue.clear only frees the links. Replacing the queue lets Vala
+            // unref every entry, including its decoded texture.
+            if (memory_order != null) memory_order = new Queue<ArtworkEntry> ();
             memory_bytes = 0;
         }
 
@@ -349,9 +377,8 @@ namespace Anthology {
                     active--;
                 }
             } catch (Error e) { job.error = e; }
-            job.done = true;
             if (requests[uri] == job) requests.remove (uri);
-            job.completed ();
+            job.mark_completed ();
         }
 
         private static async void resolve_download (DownloadArtwork download, ArtworkRequest job) throws Error {
@@ -411,12 +438,13 @@ namespace Anthology {
                 } catch (Error ignored) { job.cancel.set_error_if_cancelled (); bytes = null; texture = null; }
             }
             // Render stale disk images now; revalidation continues in this shared job.
+            job.cancel.set_error_if_cancelled ();
             if (texture != null && job.generation == generation) {
                 remember (uri, texture, checked_at);
                 touch_disk.begin (uri, job.generation);
                 if (get_real_time () - checked_at >= MAX_AGE && network_enabled) {
                     job.background = true;
-                    job.texture = texture; job.done = true; job.completed ();
+                    job.texture = texture; job.mark_completed ();
                 }
             }
             bool changed = false;
@@ -472,7 +500,7 @@ namespace Anthology {
             try {
                 if (job.generation != generation || clearing || disk_limit_images == 0) return;
                 DirUtils.create_with_parents (directory (), 0700);
-                var folder = File.new_for_path (directory ());
+                var folder = Storage.FileSafety.local_file (directory ());
                 var info = yield folder.query_info_async ("standard::type", FileQueryInfoFlags.NOFOLLOW_SYMLINKS, Priority.LOW, job.cancel);
                 if (info.get_file_type () != FileType.DIRECTORY) return;
                 if (disk_entries == null) yield scan_disk ();
@@ -494,7 +522,7 @@ namespace Anthology {
                 yield trim_disk ();
             } catch (Error ignored) {
                 // A cancelled or failed rename may have written only one file.
-                disk_entries = null; disk_order.clear (); disk_bytes = 0;
+                reset_disk_index ();
             } // Cache failures never interrupt playback.
             finally { release_disk (); }
             if (!clearing && job.generation == generation) schedule_prune ();
@@ -522,7 +550,7 @@ namespace Anthology {
             var result = new GLib.List<FileInfo> ();
             FileEnumerator enumerator;
             try {
-                enumerator = yield File.new_for_path (directory ()).enumerate_children_async (
+                enumerator = yield Storage.FileSafety.local_file (directory ()).enumerate_children_async (
                     "standard::name,standard::type,standard::size,time::modified,time::modified-usec",
                     FileQueryInfoFlags.NOFOLLOW_SYMLINKS, Priority.LOW, null);
             } catch (IOError.NOT_FOUND ignored) { return result; }
@@ -581,7 +609,7 @@ namespace Anthology {
                 retained_images = next;
                 if (disk_entries != null) yield trim_disk ();
             } catch (Error ignored) {
-                disk_entries = null; disk_order.clear (); disk_bytes = 0;
+                reset_disk_index ();
             } finally { release_disk (); }
             if (!fetching_covers && pending_covers != null && pending_covers.size () > 0)
                 fetch_song_covers.begin ();
@@ -634,13 +662,19 @@ namespace Anthology {
                 retained_download_images = next;
                 if (disk_entries != null) yield trim_disk ();
             } catch (Error ignored) {
-                disk_entries = null; disk_order.clear (); disk_bytes = 0;
+                reset_disk_index ();
             } finally { release_disk (); }
         }
 
         private static async void remove_file (string name) throws Error {
-            try { yield File.new_for_path (Path.build_filename (directory (), name)).delete_async (Priority.LOW, null); }
+            try { yield Storage.FileSafety.local_file (Path.build_filename (directory (), name)).delete_async (Priority.LOW, null); }
             catch (IOError.NOT_FOUND ignored) {}
+        }
+
+        private static void reset_disk_index () {
+            disk_entries = null;
+            disk_order = new Queue<ArtworkDiskEntry> ();
+            disk_bytes = 0;
         }
 
         private static void remember_disk (ArtworkDiskEntry entry) {
@@ -653,8 +687,8 @@ namespace Anthology {
         // explicit maintenance and one idle pass after a burst reconcile disk.
         private static async void scan_disk () throws Error {
             var files = yield entries ();
+            reset_disk_index ();
             disk_entries = new HashTable<string, ArtworkDiskEntry> (str_hash, str_equal);
-            disk_order.clear (); disk_bytes = 0;
             var images = new GLib.List<ArtworkDiskEntry> ();
             foreach (var file in files) if (cache_name (file.get_name ()) && file.get_file_type () == FileType.REGULAR) {
                 uint64 touched = file.get_attribute_uint64 ("time::modified") * 1000000 + file.get_attribute_uint32 ("time::modified-usec");
@@ -715,7 +749,7 @@ namespace Anthology {
                 try {
                     yield scan_disk ();
                     yield trim_disk ();
-                } catch (Error ignored) { disk_entries = null; disk_order.clear (); disk_bytes = 0; }
+                } catch (Error ignored) { reset_disk_index (); }
                 finally { release_disk (); }
             } while (prune_pending);
             pruning = false;
@@ -735,7 +769,7 @@ namespace Anthology {
             try {
                 var files = yield entries ();
                 foreach (var entry in files) yield remove_file (entry.get_name ());
-            } finally { disk_entries = null; disk_order.clear (); disk_bytes = 0; clearing = false; release_disk (); }
+            } finally { reset_disk_index (); clearing = false; release_disk (); }
         }
     }
 }

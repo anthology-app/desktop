@@ -16,6 +16,7 @@ namespace Anthology.Storage {
         internal bool queue_downloads { get; private set; }
         private Sqlite.Database handle;
         private int64 sync_deadline;
+        private Cancellable? read_token;
 
         public Database (string path, int target_version = VERSION) throws Error {
             if (Sqlite.Database.open_v2 (path, out handle,
@@ -290,6 +291,18 @@ namespace Anthology.Storage {
             // A restored replica can learn its lost counters directly or through
             // a peer's causal context. Neither may be reused by a new local edit.
             exec ("UPDATE sync_meta SET counter=MAX(counter,COALESCE((SELECT counter FROM sync_seen WHERE actor=sync_meta.actor),0)) WHERE singleton=1");
+        }
+
+        // Only the dedicated snapshot reader uses this hook. Keep the callback
+        // target alive until it is removed, before rollback or the next read.
+        internal void watch_read (Cancellable token) {
+            read_token = token;
+            handle.progress_handler (10000, () => { return read_token.is_cancelled () ? 1 : 0; });
+        }
+
+        internal void finish_read () {
+            handle.progress_handler (0, null);
+            read_token = null;
         }
 
         internal void bound_sync_work () {

@@ -97,12 +97,12 @@ namespace Anthology {
                 if (result.get_string_member ("id") != id) throw new HelperError.PROTOCOL ("Preview identity mismatch");
                 var bytes = yield image (result.get_string_member ("uri"), request.cancel);
                 if (bytes.get_size () == 0 || bytes.get_size () > ArtworkCache.MAX_IMAGE_BYTES) throw new IOError.INVALID_DATA ("Invalid preview image");
-                var pixbuf = yield new Gdk.Pixbuf.from_stream_at_scale_async (new MemoryInputStream.from_bytes (bytes), 1536, 1536, true, request.cancel);
+                var texture = yield ArtworkCache.decode (bytes, request.cancel, 1536);
                 var board = new Storyboard ();
-                board.texture = Gdk.Texture.for_pixbuf (pixbuf);
+                board.texture = texture;
                 board.columns = (int) result.get_int_member ("columns"); board.rows = (int) result.get_int_member ("rows");
                 board.frames = (int) result.get_int_member ("frames");
-                if (pixbuf.width < board.columns || pixbuf.height < board.rows) throw new IOError.INVALID_DATA ("Preview sheet too small");
+                if (texture.get_width () < board.columns || texture.get_height () < board.rows) throw new IOError.INVALID_DATA ("Preview sheet too small");
                 request.cancel.set_error_if_cancelled ();
                 if (!enabled || !network_enabled) throw new IOError.CANCELLED ("Previews disabled");
                 int64 total = board.bytes;

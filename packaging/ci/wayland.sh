@@ -33,12 +33,21 @@ xwayland disable
 CONFIG
 
 export XDG_RUNTIME_DIR="$runtime" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
-export GDK_BACKEND=wayland GTK_A11Y=none GSK_RENDERER=gl LIBGL_ALWAYS_SOFTWARE=1 GIO_USE_VFS=local GSETTINGS_BACKEND=memory
+export GDK_BACKEND=wayland GTK_A11Y=none GSK_RENDERER=gl GIO_USE_VFS=local GSETTINGS_BACKEND=memory
+# Opt in only for hardware measurements. Both modes have a private seat,
+# virtual output and session bus, even when a desktop is already running.
+renderer=pixman
+if [[ ${ANTHOLOGY_HEADLESS_GPU:-0} == 1 ]]; then
+    renderer=gles2
+    unset LIBGL_ALWAYS_SOFTWARE
+else
+    export LIBGL_ALWAYS_SOFTWARE=1
+fi
 # Headless fixtures have no desktop session to inhibit. Use GTK's native
 # fallback when the container's desktop portal lacks this interface.
 export GDK_DEBUG="${GDK_DEBUG:+$GDK_DEBUG:}no-portals"
-unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
-WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman \
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK
+WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER="$renderer" \
     sway --config "$runtime/sway.conf" > "$runtime/sway.log" 2>&1 &
 sway_pid=$!
 for ((attempt = 0; attempt < 200; attempt++)); do

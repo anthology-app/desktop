@@ -16,6 +16,7 @@ src/ui/music-queue.vala
 src/ui/navigation-pane.vala
 src/ui/preferences-dialog.vala
 src/ui/player-pane.vala
+src/ui/playback-statistics.vala
 src/ui/watch-details.vala
 src/ui/watch-timeline.vala
 src/ui/watch-comments.vala

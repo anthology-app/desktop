@@ -1,3 +1,7 @@
+# Local fixtures create and delete many temporary files. Keep their metadata
+# operations off the user's session bus, including in non-graphical builds.
+add_test_setup('local_files', env: ['GIO_USE_VFS=local'], is_default: true)
+
 helper_tests = executable('test-helper', backend_sources + files('test_helper.vala'), dependencies: backend_deps)
 link_tests = executable('test-links', link_sources + files('test_links.vala'), dependencies: [gio],
   c_args: ['-DGETTEXT_PACKAGE="anthology"'])
@@ -68,8 +72,9 @@ if get_option('native_app')
   continuity_tests = executable('test-artwork-continuity', files('test_artwork_continuity.vala'),
     dependencies: ui_dep, c_args: app_c_args,
     include_directories: include_directories('../src', '../src/storage'))
-  hover_tests = executable('test-hover-preview', files('test_hover_preview.vala'),
-    dependencies: ui_dep, c_args: app_c_args,
+  decode_links = ['-Wl,--wrap=gdk_pixbuf_new_from_stream_at_scale', '-Wl,--wrap=gdk_texture_new_for_pixbuf']
+  hover_tests = executable('test-hover-preview', files('test_hover_preview.vala', 'artwork-decode-probe.c'),
+    dependencies: ui_dep, c_args: app_c_args, link_args: decode_links,
     include_directories: include_directories('../src', '../src/storage'))
   network_preferences_tests = executable('test-network-preferences', files('test_network_preferences.vala'),
     dependencies: ui_dep, c_args: app_c_args,
@@ -89,7 +94,7 @@ if get_option('native_app')
   native_playback_tests = executable('test-native-playback', files('test_native_playback.vala', 'normalization-faults.c', '../src/playback/mpv-native.vapi'),
     dependencies: [gio, gtk], link_with: playback_bridge, include_directories: include_directories('.', '../src'),
     link_args: ['-Wl,--wrap=mpv_create', '-Wl,--wrap=mpv_command_async', '-Wl,--wrap=mpv_command',
-      '-Wl,--wrap=mpv_wait_event', '-Wl,--wrap=mpv_set_property'])
+      '-Wl,--wrap=mpv_wait_event', '-Wl,--wrap=mpv_set_property', '-Wl,--wrap=mpv_set_option_string'])
   test('native playback wakeups and prepared audio', native_playback_tests, timeout: 20)
   native_proxy_probe = executable('native-proxy-probe', files('native_proxy_probe.vala', 'proxy-inspect.c'),
     dependencies: core_dep, c_args: app_c_args,
@@ -117,7 +122,7 @@ if get_option('native_app')
   helper_preferences_tests = executable('test-helper-preferences', files('playback-doubles.vala', 'test_helper_preferences.vala'),
     dependencies: ui_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
-  measure_playback = executable('measure-playback', files('measure_playback.vala'),
+  measure_playback = executable('measure-playback', files('measure_playback.vala', 'measurement-seek.vala', 'measurement-poll.c'),
     dependencies: core_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   controls_tests = executable('test-playback-controls', files('playback-doubles.vala', 'test_playback_controls.vala'),
@@ -136,8 +141,10 @@ if get_option('native_app')
   test('incremental library model retention', library_refresh_tests, timeout: 30)
   queue_view_tests = executable('test-queue-view', files('playback-doubles.vala', 'test_queue_view.vala'),
     dependencies: ui_dep, c_args: app_c_args)
-  download_ui_tests = executable('test-download-ui', files('playback-doubles.vala', 'test_download_ui.vala'),
+  download_ui_tests = executable('test-download-ui', files('playback-doubles.vala', 'test_download_ui.vala', 'file-path-probe.c'),
     dependencies: ui_dep,
+    link_args: ['-Wl,--wrap=g_file_new_for_path', '-Wl,--wrap=g_file_get_path',
+      '-Wl,--wrap=g_app_info_launch_default_for_uri', '-Wl,--wrap=g_app_info_launch_default_for_uri_async'],
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   share_tests = executable('test-share', files('playback-doubles.vala', 'test_share.vala'),
     dependencies: ui_dep,
@@ -161,9 +168,9 @@ if get_option('native_app')
     dependencies: core_dep,
     include_directories: include_directories('.', '../src', '../src/storage'), c_args: app_c_args, link_args: performance_links)
   test('persistent music cache and shared playback bytes', music_cache_tests, timeout: 60)
-  artwork_tests = executable('test-artwork', files('test_artwork.vala') + performance_counters,
+  artwork_tests = executable('test-artwork', files('test_artwork.vala', 'artwork-decode-probe.c') + performance_counters,
     dependencies: ui_dep,
-    include_directories: include_directories('.', '../src', '../src/storage'), c_args: app_c_args, link_args: performance_links)
+    include_directories: include_directories('.', '../src', '../src/storage'), c_args: app_c_args, link_args: performance_links + decode_links)
   test('artwork cache and cancellation', artwork_tests, timeout: 30)
   download_artwork_tests = executable('test-download-artwork', files('test_download_artwork.vala'),
     dependencies: core_dep, c_args: app_c_args)
@@ -238,6 +245,9 @@ if get_option('native_app')
   playlist_artwork_ui_tests = executable('test-playlist-artwork-ui', files('test_playlist_artwork_ui.vala'),
     dependencies: ui_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
+  community_live = executable('test-community-live', files('live_community.vala'),
+    dependencies: core_dep,
+    include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   library_live = executable('test-library-live', files('live_library.vala'),
     dependencies: core_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
@@ -295,8 +305,9 @@ if get_option('native_app')
       timeout: 30, suite: 'ui', is_parallel: false)
     test('community titles thumbnails categories and watchable lists', application_tests, env: ['ANTHOLOGY_UI_CHECK=community'],
       timeout: 60, suite: 'ui', is_parallel: false)
-    video_rendering_tests = executable('test-video-rendering', files('test_video_rendering.vala'),
-      dependencies: core_dep, c_args: app_c_args, include_directories: include_directories('../src', '../src/storage'))
+    video_rendering_tests = executable('test-video-rendering', files('test_video_rendering.vala', 'decoder-probe.c'),
+      link_args: ['-Wl,--wrap=mpv_get_property_async', '-Wl,--wrap=mpv_wait_event'],
+      dependencies: ui_dep, c_args: app_c_args, include_directories: include_directories('../src', '../src/storage'))
     test('video rendering across resize fullscreen and reparenting', video_rendering_tests, timeout: 30, suite: 'ui', is_parallel: false)
     test('sidebar rapid selection keyboard and reactivation', application_tests, env: ['ANTHOLOGY_UI_CHECK=sidebar'],
       timeout: 30, suite: 'ui', is_parallel: false)
@@ -341,6 +352,7 @@ if get_option('native_app')
 endif
 if get_option('live_probes')
   if get_option('native_app')
+    test('live community services', community_live, args: ['--live'], suite: 'live', timeout: 60)
     test('live full downloads', downloads_live, args: ['--live'], suite: 'live', timeout: 600)
     test('live library refresh', library_live, args: ['--live'], suite: 'live', timeout: 300)
     test('live native application', application_live, args: ['--live'],
@@ -376,3 +388,9 @@ if get_option('native_app')
     test('sync settings privacy defaults keyboard and appearance', sync_ui_tests, timeout: 30, suite: 'ui', is_parallel: false)
   endif
 endif
+
+measurement_seek = executable('test-measurement-seek', files('test_measurement_seek.vala', 'measurement-seek.vala'),
+  dependencies: gio)
+test('loopback seek progress and premature EOF', measurement_seek)
+test('controlled HTTP playback fixture and interruption', python, args: [files('test_measure_playback_network.py')[0]], timeout: 15)
+test('per-device playback measurement summaries', python, args: [files('test_measure_gpu.py')[0]])

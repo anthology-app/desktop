@@ -226,7 +226,7 @@ namespace Anthology {
                     if (directory == null) directory = yield PreloadDirectory.open ();
                     target_directory = directory;
                     transfer.set_error_if_cancelled ();
-                    file = File.new_for_path (Path.build_filename (target_directory.path, Uuid.string_random () + ".audio"));
+                    file = Storage.FileSafety.local_file (Path.build_filename (target_directory.path, Uuid.string_random () + ".audio"));
                     output = yield file.create_readwrite_async (FileCreateFlags.PRIVATE, Priority.LOW, transfer);
                     bool output_closed = false;
                     try {

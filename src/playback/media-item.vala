@@ -254,7 +254,7 @@ namespace Anthology {
             if (done) return;
             var context = MainContext.ref_thread_default ();
             bool queued = false;
-            SourceFunc wake = () => {
+            SourceFunc? wake = () => {
                 if (!queued) {
                     queued = true;
                     var idle = new IdleSource ();
@@ -273,6 +273,8 @@ namespace Anthology {
             yield;
             disconnect (completion);
             if (cancellation != null) cancellation.destroy ();
+            // The wake delegate captures its own closure and the pending response.
+            wake = null;
             if (cancel != null) cancel.set_error_if_cancelled ();
         }
     }
@@ -772,6 +774,19 @@ namespace Anthology {
             foreach (string id in planned) foreach (int index in eligible)
                 if (tracks[index].entry.id == id) return index;
             return eligible[Random.int_range (0, eligible.length)];
+        }
+
+        // A read-only client must not generate or change the shuffle plan.
+        internal int[] peek_upcoming (int count) {
+            if (!shuffle) return upcoming (count);
+            int[] result = {};
+            if (repeat_mode == "one") return result;
+            foreach (string id in planned) {
+                if (result.length >= count) break;
+                int i = entry_index (id);
+                if (i >= 0 && id != current && (unplayed (id) || repeat_mode == "all")) result += i;
+            }
+            return result;
         }
 
         // Planning never marks an occurrence played. Shuffle Next consumes the

@@ -27,6 +27,7 @@ namespace Anthology {
             add_topic (topics, _("Playback and Queues"), {
                 _("Use an item’s menu to play it next or add it to the queue."),
                 _("For music, open Up Next. It opens beside the content on wide windows and on its own page on narrow windows. Video queues are on the watch page."),
+                _("Open Playback Statistics from the main menu to check the active decoder and dropped frames. Try Use Copy-Based Decoding if you see graphics problems."),
                 _("Desktop media controls can show the current cover while Anthology is hidden if artwork caching is enabled.")
             });
             add_topic (topics, _("Library and Downloads"), {
@@ -38,6 +39,11 @@ namespace Anthology {
                 _("Pausing keeps existing history and playback positions."),
                 _("Live suggestions are off by default. When enabled, they send partial searches to YouTube.")
             });
+            add_topic (topics, _("Community Services"), {
+                _("In Preferences → Privacy, turn on each service separately. SponsorBlock and DeArrow look up partial video hashes. DeArrow thumbnails and Return YouTube Dislike send video IDs."),
+                _("Choose Skip Automatically or Ask to Skip for each SponsorBlock category. Use Undo to return to a skipped segment. Jump to Highlight goes to the next highlight and wraps to the first."),
+                _("Open a video’s menu and choose Show Original Metadata to see the provider’s title and thumbnail. Dislike counts are estimates.")
+            });
             add_topic (topics, _("Sync With Android"), {
                 _("In Preferences → Sync, turn on Enable Sync and choose Pair Device."),
                 _("Scan the QR code or copy the pairing code. Use the same local network or VPN."),
@@ -45,7 +51,8 @@ namespace Anthology {
             });
             add_topic (topics, _("Connect an MCP Client"), {
                 _("In Preferences → Privacy → MCP Server, turn on Enable MCP Server. Choose Copy Connection Command and paste it into your client’s local stdio setup."),
-                _("Clients running as your desktop user can access your library and playback history while the server is enabled.")
+                _("All clients running as your desktop user share the same access. Read Only allows browsing and current playback information. Playback Control also lets clients play media and edit queues."),
+                _("Full Access includes history, library edits, and downloads. Expand Permissions to choose each separately. Reconnect clients after changing access.")
             });
             var tour = new Adw.ActionRow ();
             tour.title = _("Take the Tour");

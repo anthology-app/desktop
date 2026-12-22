@@ -1,0 +1,41 @@
+--- a/video/vaapi.c
++++ b/video/vaapi.c
+@@ -289,3 +289,38 @@
++#if HAVE_VAAPI_WAYLAND
++#include <stdlib.h>
++#include <va/va_wayland.h>
++
++static void wayland_destroy(void *native_ctx)
++{
++    wl_display_disconnect(native_ctx);
++}
++
++static void wayland_create(struct mp_log *log, VADisplay **out_display,
++                           void **out_native_ctx, const char *path)
++{
++    // Standalone copy decoding owns its connection. Never consume a
++    // one-shot socket supplied to the application by the compositor.
++    if (!getenv("WAYLAND_DISPLAY") || getenv("WAYLAND_SOCKET"))
++        return;
++    struct wl_display *display = wl_display_connect(NULL);
++    if (!display)
++        return;
++    *out_display = vaGetDisplayWl(display);
++    if (*out_display)
++        *out_native_ctx = display;
++    else
++        wl_display_disconnect(display);
++}
++
++static const struct va_native_display disp_wayland = {
++    .create = wayland_create,
++    .destroy = wayland_destroy,
++};
++#endif
++
+ static const struct va_native_display *const native_displays[] = {
++#if HAVE_VAAPI_WAYLAND
++    &disp_wayland,
++#endif
+ #if HAVE_VAAPI_DRM
+     &disp_drm,

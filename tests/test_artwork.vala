@@ -6,6 +6,12 @@ private extern void reset_counters ();
 private extern int directory_scans ();
 [CCode (cname = "anthology_test_timers", cheader_filename = "performance-counters.h")]
 private extern int timers ();
+[CCode (cname = "anthology_test_hold_decodes")]
+private extern void hold_decodes (bool enabled);
+[CCode (cname = "anthology_test_decodes")]
+private extern int decodes ();
+[CCode (cname = "anthology_test_textures")]
+private extern int textures ();
 
 private class FixtureTransport : ArtworkTransport {
     public int calls;
@@ -36,6 +42,33 @@ private class FixtureTransport : ArtworkTransport {
 }
 
 private async void delay () { Timeout.add (5, () => { delay.callback (); return Source.REMOVE; }); yield; }
+
+private async void worker_cancellation () throws Error {
+    var fixture = new FixtureTransport ();
+    var running = new Cancellable ();
+    var queued = new Cancellable ();
+    int completed = 0, cancelled = 0;
+    hold_decodes (true);
+    for (int i = 0; i < 6; i++) {
+        var token = i == 0 ? running : i == 4 ? queued : new Cancellable ();
+        ArtworkCache.decode.begin (fixture.bytes, token, 512, (source, result) => {
+            try { ArtworkCache.decode.end (result); completed++; }
+            catch (IOError.CANCELLED expected) { cancelled++; }
+            catch (Error e) { error ("Unexpected decode failure: %s", e.message); }
+        });
+    }
+    // The main loop must still dispatch cancellation while all four slots are held.
+    int64 deadline = get_monotonic_time () + 5000000;
+    while (decodes () < 4 && completed == 0 && get_monotonic_time () < deadline) yield delay ();
+    assert (decodes () == 4 && completed == 0);
+    queued.cancel ();
+    while (cancelled == 0 && get_monotonic_time () < deadline) yield delay ();
+    assert (cancelled == 1 && decodes () == 4 && textures () == 0);
+    running.cancel ();
+    hold_decodes (false);
+    while (completed + cancelled < 6 && get_monotonic_time () < deadline) yield delay ();
+    assert (completed == 4 && cancelled == 2 && decodes () == 5 && textures () == 4);
+}
 
 private async void advanced_suite () throws Error {
     var transport = new FixtureTransport ();
@@ -132,12 +165,32 @@ private async void advanced_suite () throws Error {
     assert (cleared_request && !FileUtils.test (cache_path (slow), FileTest.EXISTS));
     assert ((yield ArtworkCache.usage ()).images == 0);
 
+    // A stale community image returns immediately while revalidation runs.
+    // Turning thumbnails off stops that unattended network request.
+    string thumbnail = "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=aaaaaaaaaaa&time=1";
+    FileUtils.set_data (cache_path (thumbnail), transport.bytes.get_data ());
+    int cancelled = transport.cancellations;
+    assert ((yield ArtworkCache.load (thumbnail)) != null);
+    ArtworkCache.cancel_community ();
+    for (int i = 0; i < 400 && transport.cancellations == cancelled; i++) yield delay ();
+    assert (transport.cancellations == cancelled + 1);
+    yield ArtworkCache.clear ();
+
     // Zero disables disk caching while retaining a bounded memory cache.
     yield ArtworkCache.configure (0);
     var memory = yield ArtworkCache.load (uri);
     calls = transport.calls;
-    assert ((yield ArtworkCache.load (uri)) == memory && transport.calls == calls);
+    var repeated = yield ArtworkCache.load (uri);
+    assert (repeated == memory && transport.calls == calls);
     assert (!FileUtils.test (cache_path (uri), FileTest.EXISTS));
+    // The order queue owns a reference in addition to the texture index.
+    // Let the load callback unwind before checking its final release.
+    var released = WeakRef (memory);
+    memory = repeated = null;
+    Idle.add (() => { advanced_suite.callback (); return Source.REMOVE; }); yield;
+    assert (released.get () != null);
+    ArtworkCache.release_memory ();
+    assert (released.get () == null);
     yield ArtworkCache.clear (); yield ArtworkCache.configure (2);
 
     // Disk eviction follows access order and counts images regardless of their byte sizes.
@@ -219,6 +272,7 @@ private string cache_path (string uri) {
 }
 
 private async void suite () throws Error {
+    yield worker_cancellation ();
     ArtworkCache.network_enabled = false;
     string uri = "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg";
     string broken = "https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg";

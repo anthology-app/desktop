@@ -310,6 +310,9 @@ private void rollback_and_validation () throws Error {
     expect_rejected (target, encoded (archive));
     archive = parsed (data); archive.get_array_member ("positions").get_object_element (0).set_double_member ("seconds", -1);
     expect_rejected (target, encoded (archive)); // Fails after creators/media/playlists/settings, exercising rollback.
+    assert (!parsed (data).get_object_member ("settings").has_member ("mcp_permissions"));
+    archive = parsed (data); archive.get_object_member ("settings").set_string_member ("mcp_permissions", "15");
+    expect_rejected (target, encoded (archive));
     archive = parsed (data); archive.get_object_member ("settings").set_string_member ("download_directory", "/private/untrusted");
     expect_rejected (target, encoded (archive));
     archive = parsed (data); archive.get_array_member ("media").get_object_element (0).set_string_member ("artwork", "https://example.invalid/private");

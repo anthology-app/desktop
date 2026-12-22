@@ -18,6 +18,20 @@ spec.loader.exec_module(prepare)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_flatpak_wayland_copy_decoder_inputs(self):
+        manifest = json.loads((ROOT / "packaging/flatpak/com.vysp3r.Anthology.json").read_text())
+        args = manifest["finish-args"]
+        self.assertTrue({"--device=dri", "--socket=wayland", "--socket=fallback-x11"}.issubset(args))
+        self.assertNotIn("--socket=x11", args)
+        self.assertNotIn("--device=all", args)
+        mpv = next(module for module in manifest["modules"] if module["name"] == "mpv")
+        self.assertIn("-Dvaapi-wayland=enabled", mpv["config-opts"])
+        self.assertIn("-Dvaapi-x11=enabled", mpv["config-opts"])
+        # The pinned mpv lacks a standalone Wayland display for vaapi-copy.
+        patch = "packaging/flatpak/mpv-vaapi-copy-wayland.patch"
+        self.assertIn({"type": "patch", "path": "source/" + patch}, mpv["sources"])
+        self.assertTrue((ROOT / patch).is_file())
+
     def test_installed_documentation_links(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

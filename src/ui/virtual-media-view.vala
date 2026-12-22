@@ -1,11 +1,12 @@
 namespace Anthology {
-    // Horizontal ListView measures width for its available height. Keep creator
-    // cards at their natural column width so tall rows cannot unwrap long names
-    // and make one card wider than its neighbours.
-    private class CreatorCardBin : Gtk.Widget {
+    // Horizontal lists and homogeneous boxes query width for the row height.
+    // Keep creator names from unwrapping. For video thumbnails a wider card
+    // increases the required height, so GtkBox cannot solve the inverse query.
+    // Let the row choose the width and measure height at that width instead.
+    private class HeightForWidthCardBin : Gtk.Widget {
         public MediaCard card;
 
-        public CreatorCardBin (MediaCard card) {
+        public HeightForWidthCardBin (MediaCard card) {
             this.card = card;
             card.set_parent (this);
         }
@@ -125,7 +126,7 @@ namespace Anthology {
                 if (box.homogeneous && row.items.length < row.columns) {
                     var child = box.get_last_child ();
                     var previous = box.get_first_child ();
-                    while (previous != null && previous.get_next_sibling () is MediaCard) previous = previous.get_next_sibling ();
+                    while (previous != null && previous.get_next_sibling () is HeightForWidthCardBin) previous = previous.get_next_sibling ();
                     box.reorder_child_after (child, previous);
                 }
             });
@@ -136,7 +137,9 @@ namespace Anthology {
             if (row.video_row) card.set_video_thumbnail_width (contents.thumbnail_width);
             card.hexpand = row.compact || !row.square;
             card_bound (card);
-            contents.contents.append (!row.compact && row.square ? (Gtk.Widget) new MediaCardTile (card) : card);
+            if (contents.contents.homogeneous) contents.contents.append (new HeightForWidthCardBin (card));
+            else if (!row.compact && row.square) contents.contents.append (new MediaCardTile (card));
+            else contents.contents.append (card);
             add (card);
         }
 
@@ -148,7 +151,8 @@ namespace Anthology {
             var box = contents.contents;
             Gtk.Widget? child;
             while ((child = box.get_first_child ()) != null) {
-                var card = (child is MediaCardTile) ? ((MediaCardTile) child).card : child as MediaCard;
+                var card = (child is HeightForWidthCardBin) ? ((HeightForWidthCardBin) child).card :
+                    (child is MediaCardTile) ? ((MediaCardTile) child).card : child as MediaCard;
                 if (card != null) remove (card);
                 box.remove (child);
             }
@@ -249,14 +253,14 @@ namespace Anthology {
             if (creator_sizes != null) creator_sizes.add_widget (card);
             list_item.selectable = list_item.activatable = false;
             card_bound (card, result);
-            list_item.child = horizontal ? (Gtk.Widget) new CreatorCardBin (card) :
+            list_item.child = horizontal ? (Gtk.Widget) new HeightForWidthCardBin (card) :
                 !compact && result.item.kind != "video" && result.item.kind != "live" ? (Gtk.Widget) new MediaCardTile (card) : card;
             cards.add (card);
         }
 
         private void unbind_card (Object object) {
             var list_item = (Gtk.ListItem) object;
-            var card = (list_item.child is CreatorCardBin) ? ((CreatorCardBin) list_item.child).card :
+            var card = (list_item.child is HeightForWidthCardBin) ? ((HeightForWidthCardBin) list_item.child).card :
                 (list_item.child is MediaCardTile) ? ((MediaCardTile) list_item.child).card : list_item.child as MediaCard;
             if (card != null) {
                 cards.remove (card);
@@ -683,7 +687,16 @@ namespace Anthology {
 
         internal void restore_scroll_offset (double offset) {
             cancel_restore ();
-            scroll.vadjustment.value = offset;
+            var adjustment = scroll.vadjustment;
+            double target = offset.clamp (adjustment.lower,
+                double.max (adjustment.lower, adjustment.upper - adjustment.page_size));
+            if (adjustment.value == target) return;
+            // GtkListView retains the anchor alignment from the outgoing
+            // layout. Start the absolute seek at the leading edge instead of
+            // deriving a new anchor from a row partway down the old viewport.
+            // Both operations happen before allocation, without moving focus.
+            if (model.get_n_items () > 0) view.scroll_to (0, Gtk.ListScrollFlags.NONE, null);
+            adjustment.value = target;
         }
 
         public void reset_position () {

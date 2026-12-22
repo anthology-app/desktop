@@ -48,7 +48,7 @@ if get_option('native_app')
   artwork_sources = files('ui/artwork.vala', 'ui/aspect-content.vala')
   sync_ui_sources = files('ui/sync-preferences.vala')
   ui_sources = sync_ui_sources + artwork_sources + files('ui/motion.vala', 'ui/loading-state.vala', 'ui/share-dialog.vala', 'ui/backup-dialog.vala', 'ui/virtual-media-view.vala', 'ui/window.vala', 'ui/navigation-pane.vala', 'ui/browse-pane.vala', 'ui/library-pane.vala', 'ui/download-pane.vala', 'ui/home-pane.vala',
-    'ui/network-preferences.vala', 'ui/search-suggestions.vala', 'ui/help-dialog.vala', 'ui/welcome-dialog.vala', 'ui/context-menu.vala', 'ui/media-card.vala', 'ui/media-library-actions.vala', 'ui/hover-preview.vala', 'ui/preferences-dialog.vala', 'ui/player-pane.vala', 'ui/queue-view.vala', 'ui/music-queue.vala', 'ui/video-queue.vala', 'ui/watch-details.vala', 'ui/watch-timeline.vala', 'ui/watch-comments.vala')
+    'ui/network-preferences.vala', 'ui/search-suggestions.vala', 'ui/help-dialog.vala', 'ui/welcome-dialog.vala', 'ui/context-menu.vala', 'ui/media-card.vala', 'ui/media-library-actions.vala', 'ui/hover-preview.vala', 'ui/preferences-dialog.vala', 'ui/player-pane.vala', 'ui/playback-statistics.vala', 'ui/queue-view.vala', 'ui/music-queue.vala', 'ui/video-queue.vala', 'ui/watch-details.vala', 'ui/watch-timeline.vala', 'ui/watch-comments.vala')
   app_deps = backend_deps + [storage_dep, gio_unix, gtk, adwaita, soup, secret, libm]
   app_c_args = ['-DGETTEXT_PACKAGE="anthology"']
   core = static_library('anthology-core', core_sources,

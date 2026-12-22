@@ -2,9 +2,20 @@ namespace Anthology {
     private class QueueBinding : Object {
         public SimpleActionGroup actions;
         public LibraryResult result;
-        public ulong position_handler;
+        private ulong position_handler;
+        private PlaybackCoordinator coordinator;
         public QueueWatch? watch;
-        public QueueBinding (SimpleActionGroup actions, LibraryResult result) { this.actions = actions; this.result = result; }
+        public QueueBinding (SimpleActionGroup actions, LibraryResult result, PlaybackCoordinator coordinator) {
+            this.actions = actions; this.result = result; this.coordinator = coordinator;
+            // Capturing the actions in the factory's closure would keep their
+            // own activation handlers alive after the row is unbound.
+            position_handler = result.position_changed.connect (update_position);
+            update_position (result.position, result.total);
+        }
+        public void update_position (int position, int total) {
+            ((SimpleAction) actions.lookup_action ("up")).set_enabled (!coordinator.busy && position > 0);
+            ((SimpleAction) actions.lookup_action ("down")).set_enabled (!coordinator.busy && position >= 0 && position + 1 < total);
+        }
         public void stop () {
             watch?.stop ();
             if (position_handler != 0) { result.disconnect (position_handler); position_handler = 0; }
@@ -26,7 +37,7 @@ namespace Anthology {
 
         private void edit_watch_state (string action) {
             if (card == null || cancel.is_cancelled ()) return;
-            coordinator.edit_watch_state.begin (card.item, mode, action, (source, result) => {
+            coordinator.edit_watch_state.begin (card.item, mode, action, null, (source, result) => {
                 if (coordinator.edit_watch_state.end (result) && !cancel.is_cancelled ()) refresh_watch_state ();
             });
         }
@@ -97,11 +108,11 @@ namespace Anthology {
                     });
                     row.add_controller (drag);
                     var drop = new Gtk.DropTarget (typeof (string), Gdk.DragAction.MOVE);
-                    drop.drop.connect ((value, x, y) => {
+                    drop.drop.connect ((target, value, x, y) => {
                         string? source = value.get_string ();
                         if (coordinator.busy || result.position < 0 || source == null || !source.has_prefix (mode + ":")) return false;
                         string before = entry;
-                        if (y > row.get_height () / 2.0) {
+                        if (y > target.get_widget ().get_height () / 2.0) {
                             int[] order = coordinator.queue (mode).upcoming (int.MAX, true);
                             before = "";
                             for (int i = 0; i + 1 < order.length; i++)
@@ -120,8 +131,6 @@ namespace Anthology {
                 var actions = new SimpleActionGroup ();
                 var up = new SimpleAction ("up", null);
                 var down = new SimpleAction ("down", null);
-                up.set_enabled (!coordinator.busy && result.position > 0);
-                down.set_enabled (!coordinator.busy && result.position >= 0 && result.position + 1 < result.total);
                 up.activate.connect (() => { coordinator.edit_entry.begin (mode, entry, -1, false, true); });
                 down.activate.connect (() => { coordinator.edit_entry.begin (mode, entry, 1, false, true); });
                 actions.add_action (up); actions.add_action (down);
@@ -131,11 +140,7 @@ namespace Anthology {
                 var edits = new Menu ();
                 edits.append (_("Move Up"), "queue.up"); edits.append (_("Move Down"), "queue.down");
                 edits.append (_("Remove From Queue"), "queue.remove"); card.menu.append_section (null, edits);
-                var binding = new QueueBinding (actions, result);
-                binding.position_handler = result.position_changed.connect ((position, total) => {
-                    up.set_enabled (!coordinator.busy && position > 0);
-                    down.set_enabled (!coordinator.busy && position >= 0 && position + 1 < total);
-                });
+                var binding = new QueueBinding (actions, result, coordinator);
                 bound[row] = binding;
                 if (result.item.kind == "video" && !result.item.live) binding.watch = new QueueWatch (card, coordinator, mode);
                 list_item.child = row; list_item.selectable = false; list_item.activatable = result.item.playable;
@@ -175,8 +180,7 @@ namespace Anthology {
                 foreach (var row in bound.get_keys ()) {
                     var binding = bound[row]; var result = binding.result;
                     row.card.playback_busy = last_busy;
-                    ((SimpleAction) binding.actions.lookup_action ("up")).set_enabled (!last_busy && result.position > 0);
-                    ((SimpleAction) binding.actions.lookup_action ("down")).set_enabled (!last_busy && result.position >= 0 && result.position + 1 < result.total);
+                    binding.update_position (result.position, result.total);
                     ((SimpleAction) binding.actions.lookup_action ("remove")).set_enabled (!last_busy);
                 }
             }

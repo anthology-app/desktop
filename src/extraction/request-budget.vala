@@ -23,7 +23,7 @@ namespace Anthology {
             if (granted) return;
             var context = MainContext.ref_thread_default ();
             bool queued = false;
-            SourceFunc wake = () => {
+            SourceFunc? wake = () => {
                 if (!queued) {
                     queued = true;
                     var idle = new IdleSource ();
@@ -42,6 +42,9 @@ namespace Anthology {
             yield;
             disconnect (completion);
             if (cancellation != null) cancellation.destroy ();
+            // The callbacks share a closure that also owns the wake delegate.
+            // Break its self-reference before returning or raising cancellation.
+            wake = null;
             if (cancel != null) cancel.set_error_if_cancelled ();
         }
     }

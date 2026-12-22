@@ -27,7 +27,11 @@ namespace Anthology {
         private Adw.SwitchRow dearrow_thumbnails;
         private Adw.SwitchRow sponsor_highlights;
         private Adw.ExpanderRow sponsor_options;
-        private HashTable<string, Adw.SwitchRow> sponsor_categories = new HashTable<string, Adw.SwitchRow> (str_hash, str_equal);
+        private Adw.ComboRow access_preset;
+        private Adw.ExpanderRow access_options;
+        private Adw.SwitchRow[] access_switches = {};
+        private bool updating_access;
+        private HashTable<string, Adw.ComboRow> sponsor_categories = new HashTable<string, Adw.ComboRow> (str_hash, str_equal);
         private Adw.PreferencesGroup downloads_group;
         private Adw.PreferencesGroup operation_group;
         private Adw.ActionRow operation_row;
@@ -100,6 +104,7 @@ namespace Anthology {
             var decoding_group = new Adw.PreferencesGroup (); decoding_group.title = _("Video Playback");
             hardware_decoding = new Adw.SwitchRow (); hardware_decoding.title = _("Hardware Decoding");
             hardware_decoding.subtitle = _("Use the graphics processor when available");
+            hardware_decoding.update_property (Gtk.AccessibleProperty.DESCRIPTION, hardware_decoding.subtitle, -1);
             hardware_decoding.active = coordinator.hardware_acceleration;
             hardware_decoding.notify["active"].connect (() => { if (!updating && !working) save_hardware_decoding.begin (); });
             decoding_group.add (hardware_decoding); playback_page.add (decoding_group);
@@ -158,14 +163,13 @@ namespace Anthology {
             community_group.add (sponsorblock);
             sponsor_options = new Adw.ExpanderRow (); sponsor_options.title = _("SponsorBlock Categories");
             sponsor_options.subtitle = _("Choose which segments to skip");
-            string[] category_titles = {_("Self-Promotion"), _("Subscribe and Like Reminders"), _("Intros"), _("Outros"),
-                _("Previews and Recaps"), _("Hooks and Teasers"), _("Filler and Tangents"), _("Non-Music Segments")};
-            for (int i = 0; i < CommunityService.EXTRA_CATEGORIES.length; i++) {
-                string category = CommunityService.EXTRA_CATEGORIES[i];
-                var row = new Adw.SwitchRow (); row.title = category_titles[i];
+            foreach (string category in CommunityService.ALL_CATEGORIES) {
+                var row = new Adw.ComboRow ();
+                row.title = SponsorMarkers.category_title (category);
                 if (category == "filler") row.subtitle = _("May skip substantial parts of a video");
-                row.active = category in coordinator.community.skip_categories;
-                row.notify["active"].connect (() => { if (!updating && !working) save_community.begin (); });
+                row.model = new Gtk.StringList ({_("Disabled"), _("Skip Automatically"), _("Ask to Skip")});
+                row.selected = category_mode (category);
+                row.notify["selected"].connect (() => { if (!updating && !working) save_community.begin (); });
                 sponsor_categories[category] = row; sponsor_options.add_row (row);
             }
             sponsor_highlights = new Adw.SwitchRow (); sponsor_highlights.title = _("Show Highlight Button");
@@ -408,7 +412,8 @@ namespace Anthology {
             help.clicked.connect (show_mcp_help);
             var toggle = new Adw.SwitchRow ();
             toggle.title = _("Enable MCP Server");
-            toggle.subtitle = _("Let local clients access playback, your library, and downloads");
+            toggle.subtitle = _("Local clients can browse your library and see current playback. They may share results with a model provider.");
+            toggle.update_property (Gtk.AccessibleProperty.DESCRIPTION, toggle.subtitle, -1);
             group.add (toggle);
             server.bind_property ("enabled", toggle, "active", BindingFlags.SYNC_CREATE);
             server.bind_property ("changing", toggle, "sensitive", BindingFlags.SYNC_CREATE | BindingFlags.INVERT_BOOLEAN);
@@ -424,6 +429,43 @@ namespace Anthology {
                     }
                 });
             });
+            access_preset = new Adw.ComboRow ();
+            access_preset.title = _("Client Access");
+            access_preset.model = new Gtk.StringList ({_("Read Only"), _("Playback Control"), _("Full Access"), _("Custom")});
+            access_preset.use_subtitle = true;
+            group.add (access_preset);
+            access_options = new Adw.ExpanderRow ();
+            access_options.title = _("Permissions");
+            access_options.subtitle = _("Changes disconnect all clients. Reconnect to use the new permissions.");
+            access_options.update_property (Gtk.AccessibleProperty.DESCRIPTION, access_options.subtitle, -1);
+            group.add (access_options);
+            string[] titles = {_("Control Playback"), _("Edit Library"), _("Manage Downloads"), _("Access History")};
+            string[] details = {_("Play media, change settings for playback, and edit queues"),
+                _("Change likes, follows, and playlists"), _("Read downloads and manage jobs in your configured folders"),
+                _("Read viewing and listening history and use personalized recommendations")};
+            for (int i = 0; i < titles.length; i++) {
+                var row = new Adw.SwitchRow ();
+                row.title = titles[i]; row.subtitle = details[i];
+                row.update_property (Gtk.AccessibleProperty.DESCRIPTION, details[i], -1);
+                access_options.add_row (row);
+                access_switches += row;
+                row.notify["active"].connect (() => {
+                    if (updating_access || server.changing) return;
+                    int mask = 0;
+                    for (int j = 0; j < access_switches.length; j++)
+                        if (access_switches[j].active) mask |= 1 << j;
+                    save_access.begin (server, mask);
+                });
+            }
+            server.bind_property ("changing", access_preset, "sensitive", BindingFlags.SYNC_CREATE | BindingFlags.INVERT_BOOLEAN);
+            server.bind_property ("changing", access_options, "sensitive", BindingFlags.SYNC_CREATE | BindingFlags.INVERT_BOOLEAN);
+            refresh_access (server.permissions);
+            access_preset.notify["selected"].connect (() => {
+                if (updating_access || server.changing) return;
+                if (access_preset.selected == 3) { access_options.expanded = true; return; }
+                save_access.begin (server, access_preset.selected == 2 ? McpServer.FULL :
+                    access_preset.selected == 1 ? McpServer.PLAYBACK : 0);
+            });
             var command = new Adw.EntryRow ();
             command.title = _("Connection Command");
             command.text = mcp_command ();
@@ -437,6 +479,22 @@ namespace Anthology {
             command.add_suffix (copy);
             group.add (command);
             return group;
+        }
+
+        private void refresh_access (int mask) {
+            updating_access = true;
+            access_preset.selected = mask == 0 ? 0 : mask == McpServer.PLAYBACK ? 1 : mask == McpServer.FULL ? 2 : 3;
+            for (int i = 0; i < access_switches.length; i++)
+                access_switches[i].active = (mask & (1 << i)) != 0;
+            updating_access = false;
+        }
+
+        private async void save_access (McpServer server, int mask) {
+            try { yield server.set_permissions (mask); }
+            catch (Error e) {
+                if (!stopping) add_toast (new Adw.Toast (_("Could not save client permissions")));
+            }
+            refresh_access (server.permissions);
         }
 
         private static string mcp_command () {
@@ -572,17 +630,19 @@ namespace Anthology {
                 var chooser = new Gtk.FileDialog ();
                 chooser.title = variant == "audio" ? _("Choose Music Download Folder") : _("Choose Video Download Folder");
                 string current_folder = downloads.destination_for (variant);
+                File? initial_folder = null;
                 // A not-yet-used default folder may not exist. Portals ignore
                 // nonexistent initial folders and open an unrelated location.
                 yield Storage.FileSafety.run (() => {
                     if (DirUtils.create_with_parents (current_folder, 0700) != 0)
                         throw new IOError.PERMISSION_DENIED ("Cannot create download folder");
                     Storage.FileSafety.directory_identity (current_folder);
+                    initial_folder = File.new_for_path (current_folder);
                 }, cancel);
                 if (stopping) return;
-                chooser.initial_folder = File.new_for_path (current_folder);
+                chooser.initial_folder = initial_folder;
                 var selected = yield chooser.select_folder (get_root () as Gtk.Window, cancel);
-                string? path = selected.get_path ();
+                string? path = yield Storage.FileSafety.path_async (selected, cancel);
                 if (path == null || stopping || path == downloads.destination_for (variant)) return;
                 var confirmation = new Adw.AlertDialog (_("Change Download Folder?"),
                     _("Move downloads to the new folder. Files moved or changed outside Anthology stay where they are."));
@@ -633,14 +693,22 @@ namespace Anthology {
             } finally { lock_controls (false); }
         }
 
+        private uint category_mode (string category) {
+            return category in coordinator.community.manual_categories ? 2 :
+                category in coordinator.community.skip_categories ? 1 : 0;
+        }
+
         private async void save_community () {
             lock_controls (true);
             try {
-                string[] categories = {"sponsor"};
-                foreach (string category in CommunityService.EXTRA_CATEGORIES)
-                    if (sponsor_categories[category].active) categories += category;
+                string[] categories = {}, manual = {};
+                foreach (string category in CommunityService.ALL_CATEGORIES) {
+                    uint selected = sponsor_categories[category].selected;
+                    if (selected > 0) categories += category;
+                    if (selected == 2) manual += category;
+                }
                 yield coordinator.community.configure (sponsorblock.active, dislikes.active, categories,
-                    sponsor_highlights.active, dearrow_titles.active, dearrow_thumbnails.active);
+                    sponsor_highlights.active, dearrow_titles.active, dearrow_thumbnails.active, manual);
             }
             catch (Error e) {
                 updating = true;
@@ -648,8 +716,8 @@ namespace Anthology {
                 dearrow_titles.active = coordinator.community.dearrow_titles;
                 dearrow_thumbnails.active = coordinator.community.dearrow_thumbnails;
                 sponsor_highlights.active = coordinator.community.highlights;
-                foreach (string category in CommunityService.EXTRA_CATEGORIES)
-                    sponsor_categories[category].active = category in coordinator.community.skip_categories;
+                foreach (string category in CommunityService.ALL_CATEGORIES)
+                    sponsor_categories[category].selected = category_mode (category);
                 updating = false;
                 add_toast (new Adw.Toast (_("Could not save community service preferences")));
             } finally { lock_controls (false); }

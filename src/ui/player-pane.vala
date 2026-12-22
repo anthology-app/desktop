@@ -179,6 +179,84 @@ namespace Anthology {
         public override void dispose () { if (child != null) { child.unparent (); child = null; } base.dispose (); }
     }
 
+    // A separate strip keeps the range thumb, buffering fill and input intact.
+    internal class SponsorMarkers : Gtk.DrawingArea {
+        private Gtk.Scale timeline;
+        private SponsorSegment[] segments = {};
+        private uint64 revision;
+        private double duration;
+        private const uint[] COLORS = {0x2ec27e, 0xf6d32d, 0xff7800, 0x62a0ea, 0xdc8add,
+            0x00b8c7, 0xffbe6f, 0xed333b, 0x986a44, 0xffffff};
+
+        public SponsorMarkers (Gtk.Scale scale) {
+            timeline = scale;
+            can_target = false;
+            visible = false;
+            add_css_class ("sponsor-markers");
+            set_draw_func ((area, cr, width, height) => {
+                ((SponsorMarkers) area).draw_segments (cr, height);
+            });
+        }
+
+        public static string category_title (string category) {
+            switch (category) {
+                case "sponsor": return _("Sponsors");
+                case "selfpromo": return _("Self-Promotion");
+                case "interaction": return _("Subscribe and Like Reminders");
+                case "intro": return _("Intros");
+                case "outro": return _("Outros");
+                case "preview": return _("Previews and Recaps");
+                case "hook": return _("Hooks and Teasers");
+                case "filler": return _("Filler and Tangents");
+                case "music_offtopic": return _("Non-Music Segments");
+                default: return _("Highlight");
+            }
+        }
+
+        public void refresh (PlaybackCoordinator playback, double length) {
+            bool show = length > 0 && playback.sponsor_segments.length > 0 && playback.loaded && playback.mode == "video";
+            if (revision == playback.sponsor_revision && visible == show && (!show || duration == length)) return;
+            revision = playback.sponsor_revision;
+            duration = length;
+            visible = show;
+            segments = playback.sponsor_segments;
+            var description = new StringBuilder ();
+            if (visible) foreach (var segment in segments) {
+                if (description.len > 0) description.append ("\n");
+                description.append (category_title (segment.category) + " · " + PlaybackControls.clock (segment.start));
+                if (segment.action == "skip") description.append (" – " + PlaybackControls.clock (segment.end));
+            }
+            timeline.tooltip_text = visible ? description.str : null;
+            timeline.update_property (Gtk.AccessibleProperty.DESCRIPTION, description.str, -1);
+            if (visible) queue_draw ();
+        }
+
+        private void draw_segments (Cairo.Context cr, int height) {
+            var range = timeline.get_range_rect ();
+            Graphene.Point origin = Graphene.Point ();
+            if (duration <= 0 || range.width <= 0 ||
+                !timeline.compute_point (this, Graphene.Point ().init (range.x, 0), out origin)) return;
+            bool rtl = timeline.get_direction () == Gtk.TextDirection.RTL && timeline.get_flippable ();
+            foreach (var segment in segments) {
+                int index = 0;
+                foreach (string category in CommunityService.ALL_CATEGORIES) {
+                    if (category == segment.category) break;
+                    index++;
+                }
+                uint color = COLORS[index];
+                double size = double.max (3, (segment.end - segment.start) / duration * range.width);
+                double x = segment.start / duration * range.width;
+                if (rtl) x = range.width - x - size;
+                cr.rectangle (origin.x + x.clamp (0, range.width - size), height - 5, size, 4);
+                cr.set_source_rgb ((color >> 16) / 255.0, ((color >> 8) & 255) / 255.0, (color & 255) / 255.0);
+                cr.fill_preserve ();
+                cr.set_line_width (1);
+                cr.set_source_rgba (0, 0, 0, 0.65);
+                cr.stroke ();
+            }
+        }
+    }
+
     // Shared controls keep the mini player, video overlay and music page in sync.
     public class PlaybackControls : Gtk.Box {
         private PlaybackCoordinator coordinator;
@@ -186,6 +264,7 @@ namespace Anthology {
         private Gtk.ToggleButton shuffle;
         private Gtk.Button repeat;
         private Gtk.Scale timeline;
+        private SponsorMarkers markers;
         private Gtk.Label elapsed;
         private Gtk.Label remaining;
         private Gtk.VolumeButton volume;
@@ -274,7 +353,11 @@ namespace Anthology {
             });
             timeline.add_controller (pointer);
             unmap.connect (cancel_seek);
-            progress.append (elapsed); progress.append (timeline); progress.append (remaining);
+            var overlay = new Gtk.Overlay ();
+            overlay.child = timeline;
+            markers = new SponsorMarkers (timeline);
+            overlay.add_overlay (markers);
+            progress.append (elapsed); progress.append (overlay); progress.append (remaining);
             progress.hexpand = true;
             if (!video && !compact) append (progress);
             var buttons = new Gtk.Box (Gtk.Orientation.HORIZONTAL, compact ? 4 : 12);
@@ -343,8 +426,8 @@ namespace Anthology {
         public void refresh () {
             updating = true;
             if (seek_entry != null && (seek_mode != coordinator.mode || coordinator.queue (seek_mode).current != seek_entry ||
-                !coordinator.loaded || !coordinator.backend.seekable || coordinator.busy)) cancel_seek ();
-            play.sensitive = !coordinator.busy || coordinator.preparing_switch;
+                !coordinator.can_seek)) cancel_seek ();
+            play.sensitive = !coordinator.busy || coordinator.preparing_switch || coordinator.decoder_recovering;
             if (shuffle != null) {
                 var q = coordinator.queue (coordinator.mode);
                 shuffle.active = q.shuffle; shuffle.sensitive = repeat.sensitive = !coordinator.busy;
@@ -353,11 +436,11 @@ namespace Anthology {
                 repeat.update_property (Gtk.AccessibleProperty.LABEL, repeat.tooltip_text, -1);
                 if (q.repeat_mode == "off") repeat.remove_css_class ("accent"); else repeat.add_css_class ("accent");
             }
-            bool playing = coordinator.loaded && !coordinator.backend.paused;
+            bool playing = !coordinator.transport_paused;
             string icon = playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic";
             if (play.icon_name != icon) play.icon_name = icon;
             play.update_property (Gtk.AccessibleProperty.LABEL, playing ? _("Pause") : _("Play"), -1);
-            timeline.sensitive = coordinator.loaded && coordinator.backend.seekable && !coordinator.busy;
+            timeline.sensitive = coordinator.can_seek;
             if (volume != null) volume.value = coordinator.backend.volume;
             updating = false;
             refresh_position ();
@@ -365,13 +448,14 @@ namespace Anthology {
 
         internal void refresh_position () {
             updating = true;
-            double duration = coordinator.loaded ? coordinator.backend.duration : 0;
-            double position = coordinator.loaded ? coordinator.backend.position : 0;
+            double duration = coordinator.transport_duration;
+            double position = coordinator.transport_position;
             double buffered = coordinator.loaded ? coordinator.backend.buffered_seconds : 0;
             if (!duration.is_finite ()) duration = 0;
             if (!position.is_finite ()) position = 0;
             if (!buffered.is_finite ()) buffered = 0;
             double upper = double.max (1, duration);
+            markers.refresh (coordinator, duration);
             if (timeline.adjustment.upper != upper) timeline.set_range (0, upper);
             if (!dragging && seek_entry == null) timeline.set_value (position);
             timeline.show_fill_level = buffered > 0;
@@ -558,6 +642,7 @@ namespace Anthology {
         private Gtk.Button cancel_opening;
         private Gtk.Widget video_surface;
         private uint video_focus_tick;
+        private uint layout_tick;
         private double? relative_target;
         private double relative_origin;
         private int64 relative_at;
@@ -933,8 +1018,8 @@ namespace Anthology {
             var stacked_video = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 1250sp"));
             video_adaptive.add_breakpoint ((owned) stacked_video);
             video_adaptive.notify["current-breakpoint"].connect (update_video_layout);
-            video_scroll.vadjustment.changed.connect (update_theater_height);
-            video_scroll.hadjustment.changed.connect (update_video_layout);
+            video_scroll.vadjustment.changed.connect (schedule_video_layout);
+            video_scroll.hadjustment.changed.connect (schedule_video_layout);
             modes.add_named (video_adaptive, "video");
             update_video_layout ();
             captions_handler = coordinator.captions_changed.connect ((labels) => {
@@ -978,8 +1063,8 @@ namespace Anthology {
         }
 
         private void seek_relative (int seconds) {
-            if (!coordinator.loaded || coordinator.busy || !coordinator.backend.seekable) return;
-            double position = coordinator.backend.position;
+            if (!coordinator.can_seek) return;
+            double position = coordinator.transport_position;
             if (!position.is_finite ()) return;
             int64 now = get_monotonic_time ();
             double origin = position;
@@ -991,7 +1076,7 @@ namespace Anthology {
                 origin = relative_origin;
             }
             double target = double.max (0, start + seconds);
-            if (coordinator.backend.duration > 0) target = double.min (target, coordinator.backend.duration);
+            if (coordinator.transport_duration > 0) target = double.min (target, coordinator.transport_duration);
             coordinator.seek (target);
             relative_origin = origin; relative_target = target; relative_at = now;
             video_controls.refresh ();
@@ -1220,6 +1305,7 @@ namespace Anthology {
 
         public void stop () {
             closing = true;
+            if (layout_tick != 0) { video_scroll.remove_tick_callback (layout_tick); layout_tick = 0; }
             if (seek_handler != 0) { coordinator.disconnect (seek_handler); seek_handler = 0; }
             floating_options.popdown ();
             if (floating_item_menu != null) floating_item_menu.stop ();
@@ -1321,6 +1407,17 @@ namespace Anthology {
                 PlaybackCoordinator.diagnostic (e);
                 if (!closing) coordinator.message (_("Could not save theater mode preference"));
             } finally { saving_theater = false; }
+        }
+
+        // GtkViewport updates its adjustments during allocation. Changing
+        // child size requests there invalidates the layout before snapshot.
+        private void schedule_video_layout () {
+            if (closing || layout_tick != 0) return;
+            layout_tick = video_scroll.add_tick_callback (() => {
+                layout_tick = 0;
+                update_video_layout ();
+                return Source.REMOVE;
+            });
         }
 
         private void update_theater_height () {

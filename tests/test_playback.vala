@@ -715,8 +715,214 @@ private async void exercise_checkpoint_after_queue_clear () throws Error {
     }
 }
 
+private class CaptionProvider : FakeProvider {
+    public override async Json.Object request (string mode, string operation, string value, Cancellable? cancel = null) throws Error {
+        var result = yield base.request (mode, operation, value, cancel);
+        if (operation == "resolve_video") {
+            var track = new Json.Object ();
+            track.set_string_member ("language", "fr");
+            track.set_string_member ("format", "vtt");
+            track.set_string_member ("url", "https://example.invalid/fixture.vtt");
+            track.set_boolean_member ("automatic", false);
+            result.get_array_member ("subtitles").add_object_element (track);
+        }
+        return result;
+    }
+}
+
+private class DecoderPlayer : FakePlayer {
+    public string? observed;
+    public bool captions;
+    public override void subtitle (string? url) { captions = url != null; }
+    public override void stop () { base.stop (); captions = false; }
+    public DecoderFallback tier;
+    public override void decoder_fallback (DecoderFallback fallback) { tier = fallback; }
+    public override string hardware_decoder { owned get {
+        if (observed != null) return observed;
+        return tier == DecoderFallback.NONE ? "vaapi" : tier == DecoderFallback.COPY ? "vaapi-copy" : "no";
+    } }
+}
+
+private async void decoder_recovery () throws Error {
+    var dir = DirUtils.make_tmp ("anthology-decoder-XXXXXX");
+    var path = Path.build_filename (dir, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new DecoderPlayer ();
+    var c = new PlaybackCoordinator (library, new CaptionProvider (), player);
+    var desktop = new MprisPlayer (c);
+    yield c.restore ();
+    var item = new MediaItem ("aaaaaaaaaaa", "video", "Video");
+    yield c.add (item, "video", true);
+    string occurrence = c.video.current;
+    c.seek (37); c.pause (); c.subtitle (1); player.speed (1.5);
+    player.failure_reason = PlaybackFailure.VIDEO_OUTPUT;
+    foreach (var tier in new DecoderFallback[] {DecoderFallback.COPY, DecoderFallback.SOFTWARE}) {
+        player.failed ();
+        assert (c.decoder_recovering && c.can_seek && c.transport_paused && c.transport_duration == 120);
+        if (tier == DecoderFallback.COPY) {
+            assert (desktop.can_pause && desktop.can_play && desktop.can_seek && desktop.playback_status == "Paused");
+            yield desktop.play ();
+            assert (desktop.playback_status == "Playing");
+            desktop.pause ();
+            yield desktop.seek (1000000); // While persisting the first retry.
+            assert (c.transport_position == 38 && desktop.position == 38000000);
+        } else {
+            // During backoff the player has stopped. Accept the latest intent.
+            yield c.configure_hardware (false);
+            assert (!c.hardware_acceleration && c.decoder_recovering);
+            assert (desktop.can_seek && desktop.position == 38000000);
+            yield desktop.seek (11000000);
+            yield c.configure_hardware (true);
+            assert (c.transport_position == 49 && player.tier == DecoderFallback.COPY);
+            assert (player.loads == 2 && c.recovery_count == 2);
+            yield c.configure_video_quality (720);
+            yield c.prepare_for_sleep (true);
+            yield c.prepare_for_sleep (false);
+            assert (c.loaded && c.transport_paused && c.recovery_count == 2);
+            yield c.play_pause ();
+        }
+        for (int i = 0; i < 300 && !c.loaded; i++) {
+            Timeout.add (10, () => { decoder_recovery.callback (); return Source.REMOVE; }); yield;
+        }
+        assert (c.loaded && player.tier == tier && c.video.current == occurrence);
+        assert (player.playback_rate == 1.5 && player.captions && c.selected_subtitle == 1);
+        if (tier == DecoderFallback.COPY)
+            assert (player.hardware_decoder == "vaapi-copy" && player.position == 38 && player.paused);
+        else
+            assert (player.hardware_decoder == "no" && player.position == 49 && !player.paused && c.video_height == 720);
+    }
+    player.failed ();
+    assert (!c.loaded && !c.recovering && player.loads == 3 && c.hardware_acceleration);
+    yield c.add (item, "video", true);
+    assert (player.tier == DecoderFallback.NONE && c.loaded);
+    // mpv may already have fallen back in-stream. The first hardware
+    // frame must not override a subsequent positive software observation.
+    player.first_video_frame ();
+    player.observed = "no";
+    player.failed ();
+    assert (!c.loaded && !c.recovering && player.loads == 4);
+    player.observed = "nvdec-copy";
+    yield c.add (item, "video", true);
+    player.failed ();
+    for (int i = 0; i < 300 && !c.loaded; i++) {
+        Timeout.add (10, () => { decoder_recovery.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (c.loaded && player.tier == DecoderFallback.SOFTWARE);
+    player.observed = null;
+    assert (player.hardware_decoder == "no" && player.loads == 6);
+    yield c.configure_hardware (false);
+    player.failed ();
+    assert (!c.loaded && !c.recovering && player.loads == 6);
+    yield c.close (); yield library.close ();
+    FileUtils.unlink (path); DirUtils.remove (dir);
+}
+
+private class SegmentPlayer : FakePlayer {
+    public bool stalled;
+    public override bool buffering { get { return stalled; } }
+}
+
+private class SegmentFixture : CommunityService {
+    public SegmentFixture (Storage.Library library) { base (library); }
+
+    public override async Json.Node get_json (string url, Cancellable cancel) throws Error {
+        var parser = new Json.Parser ();
+        parser.load_from_data ("""[{"videoID":"aaaaaaaaaaa","segments":[
+            {"segment":[15,20],"category":"sponsor","actionType":"skip"},
+            {"segment":[10,16],"category":"sponsor","actionType":"skip"},
+            {"segment":[20,22],"category":"sponsor","actionType":"skip"},
+            {"segment":[24,30],"category":"intro","actionType":"skip"},
+            {"segment":[50,50],"category":"poi_highlight","actionType":"poi"},
+            {"segment":[40,40],"category":"poi_highlight","actionType":"poi"}
+        ]}]""");
+        return parser.get_root ().copy ();
+    }
+}
+
+private async void sponsor_switch () throws Error {
+    var dir = DirUtils.make_tmp ("anthology-segments-XXXXXX");
+    var path = Path.build_filename (dir, "library.sqlite3");
+    var library = yield Storage.Library.open (path);
+    var player = new SegmentPlayer ();
+    var provider = new FakeProvider ();
+    var service = new SegmentFixture (library);
+    var c = new PlaybackCoordinator (library, provider, player, null, service);
+    yield c.restore ();
+    yield service.configure (true, false, {"sponsor", "intro"}, true, null, null, {"intro"});
+    uint64 action = 0;
+    bool undo = false;
+    c.sponsor_action.connect ((serial, category, automatic) => {
+        if (category != null) { action = serial; undo = automatic; }
+    });
+    yield c.add (new MediaItem ("aaaaaaaaaaa", "video", "Playing"), "video", true);
+    player.seconds = 12;
+    provider.slow = true; provider.response_delay_ms = 800;
+    c.add.begin (new MediaItem ("bbbbbbbbbbb", "song", "Pending"), "music", true);
+    while (c.busy && !provider.resolving) {
+        Timeout.add (2, () => { sponsor_switch.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (c.preparing_switch);
+    player.buffer_changed ();
+    Timeout.add (320, () => { sponsor_switch.callback (); return Source.REMOVE; }); yield;
+    assert (c.preparing_switch && player.position == 22 && player.seeks == 1);
+    assert (c.pending_mode == "music" && c.pending_item.id == "bbbbbbbbbbb" && undo);
+    c.activate_sponsor_action (action);
+    assert (player.position == 12 && player.seeks == 2);
+    var mpris = new MprisPlayer (c);
+    assert (mpris.can_pause && !mpris.can_seek && !mpris.can_go_next);
+    mpris.pause ();
+    while (c.busy) {
+        Timeout.add (10, () => { sponsor_switch.callback (); return Source.REMOVE; }); yield;
+    }
+    assert (provider.cancelled && player.paused && c.mode == "video");
+    assert (c.pending_mode == null && c.pending_item == null);
+    c.pause ();
+    Timeout.add (80, () => { sponsor_switch.callback (); return Source.REMOVE; }); yield;
+    assert (player.position == 12);
+    c.seek (17);
+    Timeout.add (80, () => { sponsor_switch.callback (); return Source.REMOVE; }); yield;
+    assert (player.position == 17);
+    c.jump_highlight (); assert (player.position == 40);
+    c.jump_highlight (); assert (player.position == 50);
+    c.jump_highlight (); assert (player.position == 40);
+    c.seek (25);
+    Timeout.add (80, () => { sponsor_switch.callback (); return Source.REMOVE; }); yield;
+    assert (player.position == 25 && !undo);
+    c.activate_sponsor_action (action);
+    assert (player.position == 30);
+    player.stalled = true;
+    c.seek (8); player.seconds = 11; player.buffer_changed ();
+    Timeout.add (80, () => { sponsor_switch.callback (); return Source.REMOVE; }); yield;
+    assert (player.position == 11);
+    player.stalled = false; player.buffer_changed ();
+    Timeout.add (80, () => { sponsor_switch.callback (); return Source.REMOVE; }); yield;
+    assert (player.position == 22 && undo);
+    yield service.configure (false, false);
+    c.activate_sponsor_action (action);
+    assert (player.position == 22 && c.sponsor_segments.length == 0);
+    yield c.close ();
+    yield library.close ();
+    FileUtils.unlink (path); DirUtils.remove (dir);
+}
+
 int main (string[] args) {
     Test.init (ref args);
+    Test.add_func ("/playback/decoder-recovery", () => {
+        var loop = new MainLoop ();
+        decoder_recovery.begin ((obj, res) => {
+            try { decoder_recovery.end (res); } catch (Error e) { error ("%s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
+    Test.add_func ("/playback/sponsor-switch", () => {
+        var loop = new MainLoop ();
+        sponsor_switch.begin ((obj, res) => {
+            try { sponsor_switch.end (res); } catch (Error e) { error ("%s", e.message); }
+            loop.quit ();
+        });
+        loop.run ();
+    });
     Test.add_func ("/playback/checkpoint-after-external-queue-clear", () => {
         var loop = new MainLoop ();
         exercise_checkpoint_after_queue_clear.begin ((source, result) => {

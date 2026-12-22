@@ -168,7 +168,7 @@ namespace Anthology {
             } finally { like_operations--; }
         }
 
-        public async void set_media_liked (MediaItem item, string mode, bool enabled) throws Error {
+        public async void set_media_liked (MediaItem item, string mode, bool enabled, Cancellable? token = null) throws Error {
             if (closing) throw new IOError.CANCELLED ("Library service is closing");
             if (!item.playable) throw new IOError.INVALID_ARGUMENT ("Only playable media can be liked");
             like_operations++;
@@ -183,7 +183,7 @@ namespace Anthology {
                         receipt = new LibraryActionReceipt (enabled ? _("Liked") : _("Like removed"),
                             "likes", key, action_version (r, "likes", key), media.id, media.service_id, mode, previous, enabled);
                     }
-                });
+                }, token);
                 if (!closing) {
                     media_like_changed (item.id, mode, enabled);
                     changed ();
@@ -202,7 +202,7 @@ namespace Anthology {
             } finally { follow_operations--; }
         }
 
-        public async void set_creator_followed (MediaItem item, bool enabled) throws Error {
+        public async void set_creator_followed (MediaItem item, bool enabled, Cancellable? token = null) throws Error {
             if (closing) throw new IOError.CANCELLED ("Library service is closing");
             follow_operations++;
             try {
@@ -219,7 +219,7 @@ namespace Anthology {
                         receipt = new LibraryActionReceipt (text, "follows", key, action_version (r, "follows", key),
                             creator.id, creator.service_id, creator.kind, previous, enabled);
                     }
-                });
+                }, token);
                 if (!closing) {
                     notify_follow (item.id, item.kind, enabled);
                     if (receipt != null) action_completed (receipt);
@@ -368,7 +368,7 @@ namespace Anthology {
                 (job.force || job.state.next_attempt <= get_real_time ()));
         }
 
-        public async void refresh_playlist (string id, bool manual = false) {
+        public async void refresh_playlist (string id, bool manual = false, Cancellable? token = null) {
             if (closing || active.contains (id)) return;
             try {
                 RefreshJob? target = null;
@@ -379,15 +379,15 @@ namespace Anthology {
                         target.state = r.state.refresh_check (p.id);
                         target.force = manual;
                     }
-                }, cancel);
-                if (target != null && !closing && !active.contains (id)) {
+                }, token ?? cancel);
+                if (target != null && (token == null || !token.is_cancelled ()) && !closing && !active.contains (id)) {
                     var previous = jobs[id];
                     if (previous != null) target.force = target.force || previous.force;
                     jobs[id] = target;
                     if (playlist_refreshing (id)) playlist_refresh_started (id);
                     pump ();
                 }
-            } catch (Error e) { if (!closing) PlaybackCoordinator.diagnostic (e); }
+            } catch (Error e) { if (!closing && !(e is IOError.CANCELLED)) PlaybackCoordinator.diagnostic (e); }
         }
 
         private void pump () {

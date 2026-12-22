@@ -313,7 +313,9 @@ private void assert_uniform_grid (Gtk.Widget widget) {
     assert (cards.length > 0);
     foreach (var card in cards) {
         assert (card.get_height () > 0);
-        var grid = card.get_ancestor (typeof (Gtk.FlowBox));
+        var grid = card.get_ancestor (typeof (Gtk.FlowBox)) ?? card.get_ancestor (typeof (Gtk.GridView)) ??
+            card.get_ancestor (typeof (Gtk.Box));
+        assert (grid != null);
         foreach (var sibling in mapped_grid_cards (grid)) {
             assert ((sibling.get_height () - card.get_height ()).abs () <= 1);
             assert (sibling.item.kind == card.item.kind || (sibling.item.kind in new string[] {"video", "live"} &&
@@ -767,7 +769,7 @@ private void assert_video_control_row (Gtk.Widget window) {
 }
 
 private Gtk.Widget? find_video_surface (Gtk.Widget widget) {
-    if (widget is Gtk.DrawingArea) return widget;
+    if (widget is Gtk.DrawingArea && !widget.has_css_class ("sponsor-markers")) return widget;
     for (var child = widget.get_first_child (); child != null; child = child.get_next_sibling ()) {
         var found = find_video_surface (child); if (found != null) return found;
     }
@@ -3492,8 +3494,10 @@ private async void exercise_community_title_loading (Storage.Library library) th
     for (int i = 0; i < 100 && service.waiting_branding == 0; i++) yield delay (10);
     assert (service.waiting_branding == 1 && title.opacity == 0);
     assert (title.get_width () > 0 && title.get_height () > 0);
+    yield delay (500);
+    assert (title.opacity == 1 && title.label == item.title);
     service.hold_branding = false;
-    for (int i = 0; i < 100 && title.opacity == 0; i++) yield delay (10);
+    for (int i = 0; i < 100 && title.label == item.title; i++) yield delay (10);
     assert (title.opacity == 1 && title.label == "Community browsing title");
     assert (item.title == "Original browsing title" && title.tooltip_text.contains (item.title));
     int calls = service.branding_calls;
@@ -3604,6 +3608,9 @@ private async void exercise_community (Adw.Application app) throws Error {
     for (int i = 0; i < 20 && !has_label (window.video, "Community browsing title"); i++) yield delay ();
     assert (has_label (window.video, "Community browsing title"));
     assert (find_card (window.video).item.title == "Original browsing title");
+    assert (find_card (window.video).activate_action_variant ("dearrow.original", null));
+    assert (has_label (window.video, "Original browsing title"));
+    assert (find_card (window.video).activate_action_variant ("dearrow.original", null));
     for (int i = 0; i < 20 && transport.community_calls == 0; i++) yield delay ();
     assert (transport.community_calls > 0);
     foreach (string kind in new string[] {"channel", "playlist"}) {
@@ -3644,13 +3651,22 @@ private async void exercise_community (Adw.Application app) throws Error {
     assert (has_label (window, "Suggested fixture playlist") && !has_label (window, "Members-only fixture"));
     for (int i = 0; i < 20 && backend.position < 5; i++) yield delay ();
     assert (backend.position == 5);
+    var strip = find_css_widget (window, "sponsor-markers", true);
+    var range = find_css_widget (window, "playback-timeline", true);
+    assert (strip != null && !strip.can_target && range != null && range.tooltip_text.contains ("Intros"));
+    assert (range.tooltip_text.contains ("Highlight"));
+    yield delay (300);
+    yield capture (window, "sponsor-markers");
     jump.clicked (); assert (backend.position == 42);
     var prefs = new PreferencesDialog (app, coordinator, null);
     prefs.present (window); yield wait_preferences (prefs); prefs.visible_page_name = "privacy"; yield delay ();
     var categories = find_sponsor_options (prefs);
     assert (categories != null); categories.expanded = true; yield delay ();
-    assert (((Adw.SwitchRow) find_action_row (prefs, "Intros")).active);
-    assert (!((Adw.SwitchRow) find_action_row (prefs, "Filler and Tangents")).active);
+    var intro = find_action_row (prefs, "Intros") as Adw.ComboRow;
+    assert (intro != null && intro.selected == 1 && intro.grab_focus ());
+    intro.selected = 2; yield wait_preferences (prefs);
+    assert ("intro" in community.manual_categories);
+    assert (((Adw.ComboRow) find_action_row (prefs, "Filler and Tangents")).selected == 0);
     foreach (var scheme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
         Adw.StyleManager.get_default ().color_scheme = scheme; yield delay ();
         yield capture ((Gtk.Widget) prefs.get_root (), scheme == Adw.ColorScheme.FORCE_LIGHT ? "community-light" : "community-dark");
@@ -3763,6 +3779,26 @@ private async void exercise_mcp_preferences (Adw.Application app) throws Error {
         toggle.activate ();
         for (int attempt = 0; !server.enabled && attempt < 100; attempt++) yield delay (10);
         assert (server.enabled && toggle.active);
+        var access = find_action_row (dialog, "Client Access") as Adw.ComboRow;
+        assert (access != null && access.selected == 0 && access.grab_focus ());
+        access.selected = 1;
+        while (server.changing) yield delay (10);
+        assert (server.permissions == McpServer.PLAYBACK);
+        access.selected = 3;
+        yield delay ();
+        foreach (string name in new string[] {"Control Playback", "Edit Library", "Manage Downloads", "Access History"}) {
+            var permission = find_action_row (dialog, name) as Adw.SwitchRow;
+            assert (permission != null && permission.get_mapped () && permission.grab_focus ());
+            assert (permission.active == (name == "Control Playback"));
+            assert (permission.subtitle != null && permission.subtitle != "");
+        }
+        var history = find_action_row (dialog, "Access History") as Adw.SwitchRow;
+        history.activate ();
+        for (int attempt = 0; attempt < 100 && (!history.active || server.changing); attempt++) yield delay (10);
+        assert (server.permissions == (McpServer.PLAYBACK | McpServer.HISTORY));
+        access.selected = 0;
+        while (server.changing) yield delay (10);
+        assert (server.permissions == 0);
         var group = toggle.get_ancestor (typeof (Adw.PreferencesGroup));
         var scroll = group.get_ancestor (typeof (Gtk.ScrolledWindow)) as Gtk.ScrolledWindow;
         Graphene.Rect bounds;
@@ -4291,10 +4327,25 @@ private async void exercise_ui (Adw.Application app) throws Error {
     yield window.video.find (); yield delay ();
     var results_scroll = mapped_scroll (window.video.navigation.visible_page);
     assert (results_scroll != null && results_scroll.vadjustment.upper > results_scroll.vadjustment.page_size);
-    results_scroll.vadjustment.value = double.min (160, results_scroll.vadjustment.upper - results_scroll.vadjustment.page_size);
+    // GtkListView converts the requested value to an item anchor during
+    // allocation. Navigate from the painted position a user actually saw.
+    double requested_scroll = double.min (160, results_scroll.vadjustment.upper - results_scroll.vadjustment.page_size);
+    results_scroll.vadjustment.value = requested_scroll;
+    assert (results_scroll.vadjustment.value == requested_scroll);
+    yield paint_frame (results_scroll);
     double saved_scroll = results_scroll.vadjustment.value;
-    window.show_player (); yield delay ();
-    window.lookup_action ("back").activate (null); yield delay ();
+    assert (saved_scroll > 0);
+    stdout.printf ("Search scroll before navigation: requested %.2f, painted %.2f, page %.2f, upper %.2f\n",
+        requested_scroll, saved_scroll, results_scroll.vadjustment.page_size, results_scroll.vadjustment.upper);
+    var player_stack = pane.get_parent () as Gtk.Stack;
+    assert (player_stack != null);
+    window.show_player ();
+    yield wait_for_stack_page (player_stack, "player");
+    window.lookup_action ("back").activate (null);
+    // The stack helper waits for the first paint after the transition.
+    // BrowsePane restores the saved adjustment on its second layout tick.
+    yield wait_for_stack_page (player_stack, "browse");
+    yield paint_frame (results_scroll);
     assert (window.visible_page == "browse" && window.video.search.text == "Fixture");
     if (Math.fabs (results_scroll.vadjustment.value - saved_scroll) >= 1)
         stderr.printf ("Watch Back scroll offset: expected %.2f, actual %.2f\n", saved_scroll, results_scroll.vadjustment.value);
@@ -4548,6 +4599,7 @@ private async void exercise_ui (Adw.Application app) throws Error {
     editable_track = find_card (rows_page, "song");
     assert (editable_track != null && editable_track.activate_action ("playlist.remove", null));
     yield wait_pane (window.music);
+    assert (has_label (rows_page, "Removed “Second fixture song” from playlist"));
     yield library.run ((r) => { assert (r.playlists.entries (playlist.id).length == 1); });
     Storage.Playlist? mirror = null;
     yield library.run ((r) => {
@@ -4632,7 +4684,7 @@ private async void exercise_ui (Adw.Application app) throws Error {
     assert (!window.music.home.activate_action ("home.reset", null));
     assert (find_menu (window.music.home, "Home options") == null);
     var menu_model = find_main_menu (window).menu_model;
-    string[] expected_menu = {"Preferences", "Help", "Keyboard Shortcuts", "About Anthology", "Quit"};
+    string[] expected_menu = {"Playback Statistics", "Preferences", "Help", "Keyboard Shortcuts", "About Anthology", "Quit"};
     assert (menu_model.get_n_items () == expected_menu.length);
     for (int index = 0; index < expected_menu.length; index++)
         assert (menu_model.get_item_attribute_value (index, Menu.ATTRIBUTE_LABEL, VariantType.STRING).get_string () == expected_menu[index]);
@@ -5060,7 +5112,21 @@ private void guard_fixture_input () {
     });
 }
 
+private static int invalid_layout;
+
 int main (string[] args) {
+    if (Environment.get_variable ("ANTHOLOGY_UI_CHECK") in new string[] {"motion", "music-details"}) {
+        // Keep GTK diagnostics visible and fail on the allocation regression.
+        Log.set_writer_func ((level, fields) => {
+            if ((level & (LogLevelFlags.LEVEL_WARNING | LogLevelFlags.LEVEL_CRITICAL)) != 0) {
+                string message = Log.writer_format_fields (level, fields, false);
+                if ((message.contains ("Trying to snapshot GtkBox") && message.contains ("without a current allocation")) ||
+                    (message.contains ("reports a minimum height") && message.contains ("Expect overlapping widgets")))
+                    AtomicInt.set (ref invalid_layout, 1);
+            }
+            return Log.writer_default (level, fields);
+        });
+    }
     try { fixture_cache_directory = DirUtils.make_tmp ("anthology-ui-cache-XXXXXX"); }
     catch (Error e) { stderr.printf ("Could not create fixture cache.\n"); return 1; }
     Environment.set_variable ("XDG_CACHE_HOME", fixture_cache_directory, true);
@@ -5100,5 +5166,5 @@ int main (string[] args) {
         });
     });
     app.run (args);
-    return result;
+    return AtomicInt.get (ref invalid_layout) != 0 ? 1 : result;
 }

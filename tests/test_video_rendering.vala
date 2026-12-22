@@ -1,5 +1,8 @@
 using Anthology;
 
+[CCode (cname = "anthology_test_decoder_probed")]
+private extern bool decoder_probed ();
+
 private async void delay (uint milliseconds = 150) {
     Timeout.add (milliseconds, () => { delay.callback (); return Source.REMOVE; }); yield;
 }
@@ -15,7 +18,7 @@ private void write_video (string path) throws Error {
     output.write_all ("YUV4MPEG2 W64 H36 F25:1 Ip A1:1 C420jpeg\n".data, out written);
     uint8[] frame = new uint8[64 * 36 * 3 / 2];
     for (int i = 0; i < frame.length; i++)
-        frame[i] = i < 64 * 36 ? 150 : i < 64 * 36 * 5 / 4 ? 90 : 200;
+        frame[i] = i < 64 * 36 ? (i % 64 < 28 ? 16 : 150) : 128;
     for (int i = 0; i < 750; i++) {
         output.write_all ("FRAME\n".data, out written);
         output.write_all (frame, out written);
@@ -41,6 +44,28 @@ private void assert_video_visible (Gtk.Window window, Gtk.WidgetPaintable painta
     assert (pixels[center + 3] == 255);
 }
 
+// A frame tick precedes allocation. Return to the main loop after paint
+// before reading the resulting widget tree or taking a snapshot.
+private async void painted (Gtk.Widget widget) {
+    widget.add_tick_callback (() => {
+        Idle.add (() => { painted.callback (); return Source.REMOVE; });
+        return Source.REMOVE;
+    });
+    yield;
+}
+
+private async void statistics_cycle (Adw.Window window, MpvBackend backend) {
+    var dialog = new PlaybackStatistics (backend);
+    dialog.present (window);
+    for (int i = 0; i < 120 && !dialog.get_mapped (); i++) yield painted (window);
+    assert (dialog.get_mapped () && dialog.child_focus (Gtk.DirectionType.TAB_FORWARD));
+    var closed = WeakRef (dialog);
+    dialog.force_close ();
+    dialog = null;
+    for (int i = 0; i < 120 && closed.get () != null; i++) yield painted (window);
+    assert (closed.get () == null);
+}
+
 private async void exercise () throws Error {
     string directory = DirUtils.make_tmp ("anthology-video-rendering-XXXXXX");
     string path = Path.build_filename (directory, "video.y4m");
@@ -53,6 +78,11 @@ private async void exercise () throws Error {
     backend.loaded.connect (() => { loaded = true; });
     backend.first_video_frame.connect (() => { first_frames++; });
     backend.failed.connect (() => { failed = true; });
+    backend.view.resize.connect ((w, h) => {
+        Test.message ("GL buffer %dx%d, widget %dx%d, integer scale %d, surface scale %.2f", w, h,
+            backend.view.get_width (), backend.view.get_height (), backend.view.get_scale_factor (),
+            backend.view.get_native ().get_surface ().get_scale ());
+    });
     backend.view.realize.connect (() => { realizations++; });
     backend.view.unrealize.connect (() => { unrealizations++; });
     var split = new Adw.NavigationSplitView ();
@@ -89,12 +119,39 @@ private async void exercise () throws Error {
     for (int i = 0; i < 200 && !loaded && !failed; i++) yield delay (10);
     assert (loaded && !failed);
     for (int i = 0; i < 200 && first_frames == 0 && !failed; i++) yield delay (10);
-    yield delay (); // GTK must render the submitted mpv frame.
+    yield painted (window);
     assert_video_visible (window, paintable, "initial playback");
     assert (first_frames == 1);
+    assert (decoder_probed () && backend.hardware_decoder == "no");
+    var stats = backend.statistics ();
+    assert (!stats.get_boolean_member ("hardware_enabled"));
+    assert (!stats.get_boolean_member ("hardware_fallback"));
+    assert (stats.get_string_member ("decoder") == "software");
+    assert (stats.get_string_member ("renderer").has_prefix ("OpenGL"));
+    assert (stats.get_int_member ("width") == 64 && stats.get_int_member ("height") == 36);
+    assert (stats.get_double_member ("fps") == 25);
+    assert (stats.has_member ("video_codec") && !stats.has_member ("audio_codec"));
+    assert (stats.has_member ("renderer_dropped_frames") && stats.has_member ("decoder_dropped_frames"));
+
+    // Raw YUV cannot be hardware-decoded. Both lists must settle on
+    // software without a media reload or a seek back to the start.
+    backend.seek (4);
+    yield delay (250);
+    backend.hardware_decoding (true);
+    yield delay (250);
+    foreach (bool compatibility in new bool[] { false, true }) {
+        backend.copy_only = compatibility;
+        yield delay (250);
+        stats = backend.statistics ();
+        assert (stats.get_boolean_member ("hardware_enabled") && stats.get_boolean_member ("hardware_fallback"));
+        assert (stats.get_string_member ("decoder") == "software");
+        assert (backend.position >= 4 && !failed && first_frames == 1);
+    }
+    backend.copy_only = false;
     var context = backend.view.get_context ();
     foreach (var scheme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
         Adw.StyleManager.get_default ().color_scheme = scheme;
+        yield statistics_cycle (window, backend);
         // Resizing across the breakpoint reparents the video via the split.
         double position = backend.position;
         window.set_default_size (480, 360); yield delay (300);
@@ -137,16 +194,49 @@ private async void exercise () throws Error {
         backend.set_paused (false); yield delay ();
     }
     assert (realizations > 4 && unrealizations > 4 && first_frames == 1);
+    if (Environment.get_variable ("ANTHOLOGY_RENDER_STRESS") == "1") {
+        window.resizable = true;
+        for (int i = 1; i <= 200; i++) {
+            loaded = false;
+            backend.load_local (path);
+            for (int j = 0; j < 200 && (!loaded || first_frames != i + 1) && !failed; j++)
+                yield delay (10);
+            assert (loaded && first_frames == i + 1 && !failed);
+            backend.set_paused (true);
+            backend.seek (i % 20);
+            backend.hardware_decoding (i % 2 == 0);
+            backend.copy_only = i % 4 == 0;
+            split.content.child = null;
+            floating.append (backend.view);
+            yield painted (window);
+            assert (backend.view.get_mapped () && backend.view.get_context () == context);
+            floating.remove (backend.view);
+            split.content.child = backend.view;
+            window.fullscreen ();
+            yield wait_fullscreen (window, true);
+            window.unfullscreen ();
+            yield wait_fullscreen (window, false);
+            yield statistics_cycle (window, backend);
+            assert (backend.paused && backend.hardware_decoder == "no" && !failed);
+            if (i % 20 == 0) {
+                string status;
+                FileUtils.get_contents ("/proc/self/status", out status);
+                foreach (string line in status.split ("\n"))
+                    if (line.has_prefix ("VmRSS:")) Test.message ("cycle %d %s", i, line);
+            }
+        }
+    }
     // Shutdown must also release the renderer when its widget is unrealized.
     split.content = null;
     assert (!backend.view.get_realized ());
     yield backend.close ();
+    assert (backend.statistics ().get_size () == 0);
     window.destroy ();
     FileUtils.unlink (path); DirUtils.remove (directory);
 }
 
 int main (string[] args) {
-    Environment.set_variable ("GTK_A11Y", "none", true);
+    Environment.set_variable ("GTK_A11Y", "none", false);
     Environment.set_variable ("GSETTINGS_BACKEND", "memory", true);
     Test.init (ref args);
     Intl.setlocale (LocaleCategory.NUMERIC, "C");

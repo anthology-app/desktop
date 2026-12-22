@@ -4,7 +4,7 @@ Anthology uses [GPL-3.0-only](../LICENSE). Dependencies retain their upstream li
 
 ## Desktop and playback
 
-Arch uses system libraries. The [Flatpak](flatpak.md) builds libmpv, libplacebo, libass and libqrencode alongside the GNOME runtime.
+Arch uses system libraries. The [Flatpak](flatpak.md) builds libmpv, libplacebo, libass, libXpresent and libqrencode alongside the GNOME runtime.
 
 | Component | Role | License |
 | --- | --- | --- |
@@ -15,6 +15,7 @@ Arch uses system libraries. The [Flatpak](flatpak.md) builds libmpv, libplacebo,
 | [SQLite](https://sqlite.org/copyright.html) | Local library | Public domain |
 | [mpv](https://github.com/mpv-player/mpv/blob/master/Copyright) | Media playback | GPL-2.0-or-later or LGPL-2.1-or-later depending on the build |
 | [FFmpeg](https://www.ffmpeg.org/legal.html) | Media processing | LGPL or GPL depending on build options |
+| libXpresent | X11 presentation support for Flatpak libmpv | X11-style permissive license, see the bundled COPYING file |
 | libepoxy | OpenGL support | MIT |
 | libplacebo | Video rendering | LGPL-2.1-or-later |
 | libass | Subtitle rendering | ISC |

@@ -1142,15 +1142,7 @@ namespace Anthology {
         private async void move_entry (string id, string entry_id, int delta) {
             requests++;
             try {
-                yield service.library.run ((r) => {
-                    var current = r.playlists.entries (id);
-                    string[] order = {};
-                    int index = -1;
-                    for (int i = 0; i < current.length; i++) { order += current[i].id; if (current[i].id == entry_id) index = i; }
-                    if (index < 0 || index + delta < 0 || index + delta >= order.length) return;
-                    string other = order[index + delta]; order[index + delta] = order[index]; order[index] = other;
-                    r.playlists.reorder (id, order);
-                }, cancel);
+                yield service.library.run ((r) => { r.playlists.move_adjacent (id, entry_id, delta); }, cancel);
                 service.playlist_changed (mode, id);
             } catch (Error e) { report (e); }
             finally { requests--; }
@@ -1163,7 +1155,13 @@ namespace Anthology {
                 yield service.library.run ((r) => {
                     var entries = r.playlists.entries (id);
                     for (int i = 0; i < entries.length; i++) if (entries[i].id == entry_id) { removed = entries[i]; position = i; break; }
-                    if (removed != null) title = removed.media_id == null ? removed.title : r.catalog.get_media (removed.media_id).title;
+                    if (removed != null) {
+                        if (removed.media_id == null) title = removed.title;
+                        else {
+                            var media = r.catalog.get_media (removed.media_id);
+                            title = media.title;
+                        }
+                    }
                     r.playlists.remove_entry (id, entry_id);
                 }, cancel);
                 removed_entry = removed; removed_position = position; removed_playlist = id;

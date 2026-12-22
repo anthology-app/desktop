@@ -72,7 +72,7 @@ Plain `meson install` does not bundle helper dependencies. Follow [native packag
 
 ## Local MCP server
 
-In Anthology, open **Preferences → Privacy → MCP Server** and turn on **Enable MCP Server**. The switch defaults to off and is saved on this computer. Anthology must be running while the client uses it. Turning off the switch disconnects clients immediately. Reconnect the client after enabling the server again.
+See the [MCP tools, resources and access guide](mcp.md) for the full interface. In Anthology, open **Preferences → Privacy → MCP Server** and turn on **Enable MCP Server**. The switch defaults to off and is saved on this computer. Anthology must be running while the client uses it. Turning off the switch disconnects clients immediately. Reconnect the client after enabling the server again.
 
 Use **Copy Connection Command** to get the command for your build. **Help** explains how to add it as a local stdio server in an MCP client.
 
@@ -83,7 +83,16 @@ opencode mcp add anthology -- anthology --mcp
 opencode mcp list
 ```
 
-The client can search YouTube and YouTube Music, browse public collections and creators, control playback and radio, edit queues and playlists, manage likes and follows, read viewing and listening history, and manage downloads. Requests run through the desktop app's existing providers and library. Searches from MCP are excluded from search history. Downloads use the configured folders.
+New and existing servers without a saved access choice start in **Read Only**. All clients share one device-local policy. Changing it closes existing sessions and cancels their pending requests. Reconnect and refresh discovery after changing permissions. This policy and the enable switch are excluded from portable backups.
+
+| Access | Effect |
+| --- | --- |
+| Read Only | Public search, browsing and metadata, local likes, playlists and follows, playback state, queues and enabled community information |
+| Playback Control | Adds transport, queue changes, radio, chapters, captions and quality selection |
+| Full Access | Adds library edits, download management and history |
+| Custom | Expand Permissions to grant each of the four capabilities independently |
+
+With Full Access, the client can search YouTube and YouTube Music, browse public collections and creators, control playback and radio, edit queues and playlists, manage likes and follows, read viewing and listening history, and manage downloads. Requests run through the desktop app's existing providers and library. Searches from MCP are excluded from search history. Downloads use the configured folders.
 
 For requests such as “play French rap,” use `play_personalized`. Anthology looks for a relevant liked, saved, or repeatedly played song. If it checks YouTube Music search, it also requires local taste evidence before choosing a result. A weak match returns `needs_seed`. Ask for a favorite artist or song and pass an approved song as `seed_id`. Once a song starts, related picks load in the background. `recommend_music` previews picks with reasons, and `music_feedback` dismisses a song or hides a specific artist. Pausing playback history excludes history from this ranking. Ranking uses the local library, and remote related lookups receive one public seed ID.
 
@@ -91,13 +100,13 @@ For requests such as “play French rap,” use `play_personalized`. Anthology l
 
 `media_details` accepts a public YouTube link or ID and returns metadata and chapter timestamps with jump links.
 
-Clients that support MCP resource subscriptions can listen for changes to `anthology://playback`, `anthology://queue/music`, `anthology://queue/video`, or `anthology://downloads`. Resource reads return the current playback status or the first page of the queue or downloads. Use the existing list tools to page through the rest.
+Clients that support MCP resource subscriptions can listen for changes to `anthology://playback`, `anthology://queue/music`, `anthology://queue/video`, `anthology://library/music`, `anthology://library/video`, `anthology://playlist/{playlist_id}` or, with download permission, `anthology://downloads`. Use a playlist UUID from the library. Resource reads return a current snapshot or the first page of each collection. Use the existing list tools to page through the rest.
 
 Any MCP client running as your desktop user can connect while the switch is on. The connection uses stdio and a same-user Unix socket. Clients can send tool results, including library and history results, to their model providers. App preferences and device pairing stay in Anthology.
 
 ## Tests
 
-Routine tests use recorded fixtures, generated media, and temporary libraries. They need no public network access, but artwork decoding, the private D-Bus session, and local HTTP/HTTPS fixtures require subprocess and loopback socket access. Test registration and timeouts live in [`tests/meson.build`](https://github.com/anthology-app/desktop/blob/main/tests/meson.build).
+Routine tests use recorded fixtures, generated media, and temporary libraries. Meson's default test setup uses `GIO_USE_VFS=local` so disposable files do not send metadata requests to the desktop GVfs daemon. Set it explicitly for direct runs of individual test binaries. They need no public network access, but artwork decoding, the private D-Bus session, and local HTTP/HTTPS fixtures require subprocess and loopback socket access. Test registration and timeouts live in [`tests/meson.build`](https://github.com/anthology-app/desktop/blob/main/tests/meson.build).
 
 Run `ANTHOLOGY_MCP_BENCHMARK=1 build/tests/test-mcp build/src/anthology` to measure end-to-end MCP latency. The fixture reads a 10,000-entry playlist and searches its local titles while a simulated cold provider request is pending, then measures warm responses through the shared provider cache.
 
@@ -105,23 +114,20 @@ The same fixture measures concurrent sync, playlist refresh, download reconcilia
 
 ### Desktop fixtures
 
-Enable the UI suite from a Wayland desktop:
+Use Sway and `wtype` to run desktop checks without taking keyboard focus from the active desktop. A separate build keeps ordinary offline runs windowless.
 
 ```bash
-meson configure build -Dui_tests=true
-meson compile -C build
-GDK_BACKEND=wayland meson test -C build --suite ui --print-errorlogs
+meson setup build-ui -Dui_tests=true
+meson compile -C build-ui
+bash packaging/ci/wayland.sh meson test -C build-ui --suite ui --print-errorlogs
+bash packaging/ci/wayland.sh env ANTHOLOGY_UI_CHECK=motion build-ui/tests/test-application
 ```
 
-The suite checks keyboard focus, navigation, startup locales, narrow/wide light/dark layouts, and video rendering through resize, fullscreen, and reparenting. If the desktop accessibility bus is unavailable, set `GTK_A11Y=none`; screen-reader behavior still needs a separate hands-on check. Use an empty temporary `XDG_CONFIG_HOME` to test without custom GTK styles.
+The wrapper creates a private runtime directory, virtual keyboard, 2800 × 1440 headless output and session bus. By default it uses software GL. See [private GPU measurements](gpu.md#paired-follow-up-with-independent-processes) for opt-in hardware checks. Running these fixtures directly on a desktop presents windows and changes focus.
 
-CI runs the suite on a private Sway compositor with a 2,800 × 1,440 headless output and software rendering. Install Sway and `wtype` to run the same test setup locally.
+The suite checks keyboard focus, navigation, startup locales, narrow/wide light/dark layouts, and video rendering through resize, fullscreen and reparenting. The private suite defaults to `GTK_A11Y=none`. Accessibility checks need a separate registry and `GTK_A11Y=atspi` inside the private session.
 
-```bash
-bash packaging/ci/wayland.sh meson test -C build --suite ui --print-errorlogs
-```
-
-Run a focused application fixture with `ANTHOLOGY_UI_CHECK=motion build/tests/test-application`. Other useful values include `sidebar`, `loading`, `user-flows`, `music-layout`, and `video-layout`; the full list is in `tests/meson.build`. Set `ANTHOLOGY_UI_SCREENSHOTS` to an existing temporary directory to capture synthetic fixture views, then attach relevant images to the pull request or release.
+Other useful values include `sidebar`, `loading`, `user-flows`, `music-layout`, and `video-layout`; the full list is in `tests/meson.build`. Set `ANTHOLOGY_UI_SCREENSHOTS` to an existing temporary directory to capture synthetic fixture views, then attach relevant images to the pull request or release.
 
 With UI tests enabled, `meson test -C build --print-errorlogs` runs both offline and desktop checks. Use `--no-suite ui` for routine checks without application windows.
 
@@ -274,17 +280,19 @@ Streamed, non-live video can read up to five minutes ahead when disk buffering i
 
 The seek bar fills ahead of the playhead using mpv's main demuxer cache duration. For separate video and audio streams this shows video availability. Audio can still run out independently.
 
-For a local decoding comparison with null audio:
+Open **Playback Statistics** in the main menu to inspect cached libmpv properties while playing. The dialog refreshes once a second while visible. **Use Copy-Based Decoding** bypasses direct interop for this session. Disabling hardware decoding in Preferences still takes precedence. See the [GPU benchmark and compatibility notes](gpu.md). The existing yt-dlp height limit and combined-stream recovery remain in force. The GPU path uses the selected stream’s codec and libmpv’s runtime support.
+
+GTK selects the display backend by default. The commands below explicitly select Wayland for a local decoding comparison with null audio. See the [reliability report](reliability.md) to compare fresh processes, test decoder switches, or select X11 for one invocation.
 
 ```bash
 ffmpeg -hide_banner -loglevel error -nostdin -f lavfi -i testsrc2=size=1920x1080:rate=30 \
   -t 12 -an -c:v libx264 -threads 4 -preset fast -crf 20 -movflags +faststart -y /tmp/anthology-playback-benchmark.mp4
-GDK_BACKEND=wayland build/tests/measure-playback --media /tmp/anthology-playback-benchmark.mp4
+GDK_BACKEND=wayland build/tests/measure-playback --compare /tmp/anthology-playback-benchmark.mp4
 GDK_BACKEND=wayland python tests/measure_playback_network.py build/tests/measure-playback \
   /tmp/anthology-playback-benchmark.mp4 --kib-per-second 256 --response-delay-ms 450
 ```
 
-The benchmark reports time to the first rendered frame, time paused for buffering, CPU time, the active decoder, and renderer and decoder frame drops as JSON. The network run serves byte ranges over loopback and measures recovery after a seek to 70% of the clip. Its rate and per-response delay are recorded with the results. Previous [measurement data](playback-measurement.json) is specific to one machine and run.
+The benchmark reports time to the first rendered frame, time paused for buffering, CPU time, the active decoder, and renderer and decoder frame drops as JSON. The network run serves byte ranges over loopback and measures recovery after a seek to 70% of the clip. It records byte ranges, delivery rate, delay and optional stalls. The [controlled HTTP report](loopback-validation.md) distinguishes restart from advancing playback and lists the reproducible scenarios. Previous [measurement data](playback-measurement.json) is specific to one machine and run.
 
 The audit ran the 1920 × 1080, 30 fps, 12-second fixture above on Weston with software GL rendering and null audio. The visible video surface was 960 × 501. The HTTP fixture served ten byte-range requests across both decoder runs at 256 KiB/s with a 450 ms delay before each response body. The server ran in a separate process. The original benchmark collected CPU time and drops for local files. Each row is one run.
 
@@ -305,9 +313,13 @@ The video settings show the dimensions reported by libmpv next to the saved qual
 
 ## Optional community services
 
-Preferences → Privacy → Community services provides independent DeArrow title and thumbnail switches, Return YouTube Dislike, and SponsorBlock. SponsorBlock always skips sponsors when enabled; additional categories and the manual highlight jump button are opt-in. Filler skipping can remove substantial portions of a video and stays disabled by default. Category changes take effect on the current video.
+The [community validation guide](community-validation.md) describes the offline fixtures and the opt-in, read-only three-request check. Run only `build/tests/test-community-live --live` to avoid the unrelated provider and download probes.
 
-DeArrow uses trusted community submissions and preserves originals when a submission selects the original, has a negative score without a moderator lock, or is missing. Titles remain plain text. Replacements affect presentation only; library records, queues, backups, and sync retain the provider metadata. Branding requests use a four-character video hash prefix, a separate two-slot request budget, and a bounded five-minute memory cache. Views apply cached branding before appearing; uncached titles reserve their label space until the lookup finishes, then show the community title or the original on missing results and failures. Resolved titles stay stable while scrolling and remapping the same view. Only visible artwork requests replacements. Thumbnail generation sends a video ID and timestamp to `dearrow-thumb.ajay.app`; unavailable replacement images fall back to the original artwork. Cached images use the existing removable artwork cache. Disabling the options cancels pending requests and restores originals.
+Preferences → Privacy → Community services provides independent DeArrow title and thumbnail switches, Return YouTube Dislike, and SponsorBlock. SponsorBlock initially skips sponsors automatically and leaves additional categories and highlights off. Existing enabled categories retain automatic skipping. Choose **Ask to Skip** for a manual button or **Disabled** to omit a category entirely. The colored strip below the seek bar lists enabled categories and timestamps in the tooltip and accessible description. Automatic skips combine adjacent and overlapping ranges. Undo or seeking directly into an automatic range lets you watch it. Highlight jumps wrap after the last point. The next boundary determines the wakeup time, including when the outgoing video is still playing during a switch to Music. Filler skipping can remove substantial portions of a video and stays disabled by default. Category changes take effect on the current video.
+
+DeArrow uses trusted community submissions and preserves originals when a submission selects the original, has a negative score without a moderator lock, or is missing. Titles remain plain text. Replacements affect presentation only; library records, queues, backups, and sync retain the provider metadata. Branding requests use a four-character video hash prefix, a separate two-slot request budget, and a bounded five-minute memory cache. Views apply cached branding before appearing; uncached titles reserve their label space for up to 400 ms before displaying the original. Choose **Show Original Metadata** in the video menu to view the original title and image temporarily. Resolved titles stay stable while scrolling and remapping the same view. Only visible artwork requests replacements. Thumbnail generation sends a video ID and timestamp to `dearrow-thumb.ajay.app`; unavailable replacement images fall back to the original artwork. Cached images use the existing removable artwork cache. Disabling the options cancels pending requests and restores originals.
+
+DeArrow and Return YouTube Dislike each share pending requests by video ID. Each consumer can cancel independently. Losing the final consumer cancels the lookup. Each service starts at most two simultaneous lookups, spaced by 250 ms. Memory caches hold 128 branding results and 64 counts, evicting one old key at a time. Hits last five minutes, misses 45 seconds, and failures back off from 15 to 120 seconds. HTTP 429 and 503 responses also impose a host cooldown. The watch page labels dislike counts as estimates and offers the ratio when likes are available.
 
 The video player shows the current thumbnail during extraction and initial buffering, including cached DeArrow artwork when enabled. It removes the thumbnail on libmpv's playback-restart signal, after file loading, and leaves the video visible during subsequent buffering. The overlay does not intercept player input.
 

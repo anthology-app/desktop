@@ -9,6 +9,13 @@
 #include <mpv/render_gl.h>
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/wayland/gdkwayland.h>
+#endif
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#include <epoxy/glx.h>
+#endif
 #include <glib/gstdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -17,6 +24,7 @@
 #define SEEK_REQUEST_BASE (UINT64_C(1) << 62)
 #define LOAD_REQUEST_BASE (UINT64_C(1) << 61)
 #define VIDEO_PROBE_BASE (UINT64_C(1) << 60)
+#define DECODER_PROBE_BASE (UINT64_C(1) << 59)
 
 typedef struct {
     gatomicrefcount refs;
@@ -39,6 +47,7 @@ struct AnthologyPlayer {
     GHashTable *numbers;
     uint64_t seek_generation;
     uint64_t load_generation;
+    uint64_t decoder_probe;
     gboolean replacing;
     gboolean awaiting_start;
     gboolean split_audio;
@@ -52,7 +61,11 @@ struct AnthologyPlayer {
     gboolean seek_started;
     double seek_target;
     gboolean subtitle_text;
+    const char *renderer;
+    const char *hwdec;
     char *decoder;
+    char *video_codec;
+    char *audio_codec;
     char *video_cache_directory;
     gboolean video_cache_active;
     gboolean network_route_set;
@@ -65,6 +78,7 @@ struct AnthologyPlayer {
     int normalization_events;
     AnthologyPlaybackFailure failure;
     AnthologyPlaybackFailure transport_error;
+    mpv_event *pending_event;
     AnthologyStreamOpen stream_open;
     void *stream_data;
     GDestroyNotify stream_destroy;
@@ -74,10 +88,13 @@ struct AnthologyPlayer {
     WakeClosure *wakeup;
 };
 
-static gboolean dispatch(void *data) {
+// One source for the lifetime of a registered callback. The ready time is
+// either disabled or immediate, so idle playback never schedules a timer.
+static gboolean dispatch(GSource *source, GSourceFunc callback, gpointer data) {
+    (void) callback;
     AnthologyPlayer *player = data;
     g_mutex_lock(&player->wake_lock);
-    g_clear_pointer(&player->wake_source, g_source_unref);
+    g_source_set_ready_time(source, -1);
     WakeClosure *closure = player->wakeup;
     if (closure) g_atomic_ref_count_inc(&closure->refs);
     g_mutex_unlock(&player->wake_lock);
@@ -85,20 +102,14 @@ static gboolean dispatch(void *data) {
     // Keep its target alive and never access player again after invoking it.
     if (closure) closure->function(closure->data);
     wake_closure_unref(closure);
-    return G_SOURCE_REMOVE;
+    return G_SOURCE_CONTINUE;
 }
 
 // mpv may call from decoder/render threads. Coalesce work onto the owning context.
 static void wake(void *data) {
     AnthologyPlayer *player = data;
     g_mutex_lock(&player->wake_lock);
-    if (player->wakeup && !player->wake_source) {
-        player->wake_source = g_idle_source_new();
-        // Process frame notifications before GTK's redraw phase, after input.
-        g_source_set_priority(player->wake_source, G_PRIORITY_HIGH_IDLE);
-        g_source_set_callback(player->wake_source, dispatch, player, NULL);
-        g_source_attach(player->wake_source, player->context);
-    }
+    if (player->wake_source) g_source_set_ready_time(player->wake_source, 0);
     g_mutex_unlock(&player->wake_lock);
 }
 
@@ -115,9 +126,16 @@ void anthology_player_set_wakeup(AnthologyPlayer *player, AnthologyPlayerWakeup 
         g_source_destroy(player->wake_source);
         g_clear_pointer(&player->wake_source, g_source_unref);
     }
+    if (callback) {
+        static GSourceFuncs funcs = {.dispatch = dispatch};
+        player->wake_source = g_source_new(&funcs, sizeof(GSource));
+        g_source_set_callback(player->wake_source, NULL, player, NULL);
+        g_source_set_priority(player->wake_source, G_PRIORITY_HIGH_IDLE);
+        g_source_set_ready_time(player->wake_source, 0);
+        g_source_attach(player->wake_source, player->context);
+    }
     g_mutex_unlock(&player->wake_lock);
     wake_closure_unref(previous);
-    if (callback) wake(player);
 }
 
 // libmpv invokes these on its own threads. GIO cancellation interrupts network reads.
@@ -173,14 +191,17 @@ int anthology_player_register_stream(AnthologyPlayer *player, AnthologyStreamOpe
 }
 
 static void *get_proc(void *context, const char *name) {
+#ifdef GDK_WINDOWING_X11
+    if (context) return (void *) glXGetProcAddressARB((const GLubyte *) name);
+#else
     (void) context;
+#endif
     return (void *) eglGetProcAddress(name);
 }
 
 static void update(void *data) {
     AnthologyPlayer *player = data;
-    g_atomic_int_set(&player->update, 1);
-    wake(player);
+    if (g_atomic_int_compare_and_exchange(&player->update, 0, 1)) wake(player);
 }
 
 static AnthologyPlayer *create_player(const char *audio_output, gboolean sample) {
@@ -203,12 +224,18 @@ static AnthologyPlayer *create_player(const char *audio_output, gboolean sample)
                           "reconnect=1,reconnect_on_http_error=5xx,reconnect_delay_max=2,reconnect_max_retries=2"},
         {"demuxer-cache-unlink-files", "immediate"},
         {"demuxer-lavf-o", "live_start_index=-1"},
-        // Copy decoders work with GTK's GL context without platform display interop.
+        // Until GTK provides a current context, only copy decoders are safe.
+        // Keep mpv's in-stream decoder fallback and packet replay enabled.
+        {"hwdec-software-fallback", "3"},
         {"save-position-on-quit", "no"}, {"hwdec", sample ? "no" : "vaapi-copy,nvdec-copy"},
         {"gapless-audio", "weak"}, {"prefetch-playlist", "yes"}
     };
     for (size_t i = 0; i < G_N_ELEMENTS(options); i++) {
-        if (mpv_set_option_string(player->handle, options[i][0], options[i][1]) < 0) {
+        int status = mpv_set_option_string(player->handle, options[i][0], options[i][1]);
+        // With Lua disabled (our Flatpak), the built-in ytdl hook and its
+        // switch are both absent. Still require it to be off when present.
+        if (status == MPV_ERROR_OPTION_NOT_FOUND && g_str_equal(options[i][0], "ytdl")) continue;
+        if (status < 0) {
             anthology_player_free(player);
             return NULL;
         }
@@ -244,7 +271,8 @@ static AnthologyPlayer *create_player(const char *audio_output, gboolean sample)
     }
     mpv_request_log_messages(player->handle, "warn");
     mpv_set_wakeup_callback(player->handle, wake, player);
-    const char *numbers[] = {"time-pos", "duration", "speed", "volume", "sid", "audio-params/channel-count", "video-params/w", "video-params/h", "demuxer-cache-duration", "cache-buffering-state", "frame-drop-count", "decoder-frame-drop-count"};
+    const char *numbers[] = {"time-pos", "duration", "speed", "volume", "sid", "audio-params/channel-count", "video-params/w", "video-params/h", "demuxer-cache-duration", "cache-buffering-state", "frame-drop-count", "decoder-frame-drop-count",
+                             "container-fps", "video-bitrate", "audio-bitrate"};
     for (size_t i = 0; i < G_N_ELEMENTS(numbers); i++)
         mpv_observe_property(player->handle, 0, numbers[i], MPV_FORMAT_DOUBLE);
     mpv_observe_property(player->handle, 0, "seekable", MPV_FORMAT_FLAG);
@@ -252,6 +280,8 @@ static AnthologyPlayer *create_player(const char *audio_output, gboolean sample)
     mpv_observe_property(player->handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
     mpv_observe_property(player->handle, 0, "sub-text", MPV_FORMAT_STRING);
     mpv_observe_property(player->handle, 0, "hwdec-current", MPV_FORMAT_STRING);
+    mpv_observe_property(player->handle, 0, "video-format", MPV_FORMAT_STRING);
+    mpv_observe_property(player->handle, 0, "audio-codec-name", MPV_FORMAT_STRING);
     return player;
 }
 
@@ -266,11 +296,39 @@ AnthologyPlayer *anthology_player_sample_new(void) {
 int anthology_player_realize(AnthologyPlayer *player, GtkGLArea *area) {
     gtk_gl_area_make_current(area);
     if (gtk_gl_area_get_error(area)) return -1;
+    GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(area));
+    gboolean egl = eglGetCurrentContext() != EGL_NO_CONTEXT;
     mpv_opengl_init_params init = {.get_proc_address = get_proc};
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL},
-        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &init}, {0}
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &init}, {0}, {0}
     };
+    // GDK owns the display through our retained GL context. Don't open
+    // another connection or assume the first DRM device drives this window.
+    player->renderer = "OpenGL";
+#ifdef GDK_WINDOWING_WAYLAND
+    if (GDK_IS_WAYLAND_DISPLAY(display)) {
+        params[2] = (mpv_render_param) {MPV_RENDER_PARAM_WL_DISPLAY, gdk_wayland_display_get_wl_display(display)};
+        player->renderer = "OpenGL (Wayland)";
+    }
+#endif
+#ifdef GDK_WINDOWING_X11
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    if (GDK_IS_X11_DISPLAY(display)) {
+        params[2] = (mpv_render_param) {MPV_RENDER_PARAM_X11_DISPLAY, gdk_x11_display_get_xdisplay(display)};
+        player->renderer = egl ? "OpenGL (X11/EGL)" : "OpenGL (X11/GLX)";
+        if (!egl) init.get_proc_address_ctx = player;
+    }
+    G_GNUC_END_IGNORE_DEPRECATIONS
+#endif
+    // Restrict direct CUDA interop to the actual NVIDIA GL device. VA-API
+    // import needs EGL and a native display. mpv probes the codec/profile
+    // and tries the ordered candidates before falling back to software.
+    const char *vendor = (const char *) glGetString(GL_VENDOR);
+    if (params[2].data && vendor && strstr(vendor, "NVIDIA"))
+        player->hwdec = "nvdec,nvdec-copy,vaapi-copy";
+    else if (params[2].data && egl)
+        player->hwdec = "vaapi,vaapi-copy,nvdec-copy";
     int result = mpv_render_context_create(&player->render, player->handle, params);
     if (result >= 0) mpv_render_context_set_update_callback(player->render, update, player);
     return result;
@@ -278,19 +336,19 @@ int anthology_player_realize(AnthologyPlayer *player, GtkGLArea *area) {
 
 void anthology_player_release_renderer(AnthologyPlayer *player, GdkGLContext *context) {
     gdk_gl_context_make_current(context);
-    if (player->render) mpv_render_context_free(player->render);
+    if (player->render) {
+        mpv_render_context_set_update_callback(player->render, NULL, NULL);
+        mpv_render_context_free(player->render);
+    }
     player->render = NULL;
     gdk_gl_context_clear_current();
 }
 
-gboolean anthology_player_render(AnthologyPlayer *player, GtkGLArea *area) {
-    if (!player->render) return FALSE;
+gboolean anthology_player_render(AnthologyPlayer *player, int width, int height) {
+    if (!player->render || width <= 0 || height <= 0) return FALSE;
     GLint framebuffer;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
-    int scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
-    mpv_opengl_fbo fbo = {.fbo = framebuffer,
-        .w = gtk_widget_get_width(GTK_WIDGET(area)) * scale,
-        .h = gtk_widget_get_height(GTK_WIDGET(area)) * scale};
+    mpv_opengl_fbo fbo = {.fbo = framebuffer, .w = width, .h = height};
     int flip = 1, block = 0;
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_OPENGL_FBO, &fbo}, {MPV_RENDER_PARAM_FLIP_Y, &flip},
@@ -335,6 +393,8 @@ static uint64_t replace_file(AnthologyPlayer *player, gboolean split_audio) {
     player->monitor_split = FALSE;
     reset_stream_probe(player);
     player->split_audio = split_audio;
+    player->decoder_probe++;
+    g_clear_pointer(&player->decoder, g_free);
     player->replacing = TRUE;
     player->awaiting_start = FALSE;
     return LOAD_REQUEST_BASE | ++player->load_generation;
@@ -674,6 +734,33 @@ static AnthologyPlaybackFailure classify_end_error(AnthologyPlayer *player, int 
     }
 }
 
+static void observe_log(AnthologyPlayer *player, const mpv_event_log_message *log) {
+    // Keep classifications only. Provider messages can include URLs and headers.
+    if (player->normalizing && log->log_level <= MPV_LOG_LEVEL_ERROR &&
+        (strstr(log->text, "loudnorm") || strstr(log->prefix, "anthology-normalize")))
+        player->normalization_chain_error = player->normalization_generation;
+    AnthologyPlaybackFailure hint = classify_transport(log);
+    if (hint != ANTHOLOGY_PLAYBACK_FAILURE_UNKNOWN)
+        player->transport_error = hint;
+}
+
+// mpv can deliver END_FILE, IDLE, then the buffered HTTP error. Inspect
+// only adjacent diagnostics already in the queue, never wait for more or
+// attribute a subsequent file's log to this failure.
+static void collect_load_error(AnthologyPlayer *player) {
+    for (int i = 0; i < 64; i++) {
+        mpv_event *event = mpv_wait_event(player->handle, 0);
+        if (event->event_id == MPV_EVENT_NONE) break;
+        if (event->event_id == MPV_EVENT_IDLE) continue;
+        if (event->event_id != MPV_EVENT_LOG_MESSAGE) {
+            // libmpv owns this event until the next mpv_wait_event call.
+            player->pending_event = event;
+            break;
+        }
+        observe_log(player, event->data);
+    }
+}
+
 AnthologyPlaybackFailure anthology_player_failure(AnthologyPlayer *player) {
     return player->failure;
 }
@@ -720,7 +807,9 @@ int anthology_player_poll(AnthologyPlayer *player) {
     int state = player->normalization_events;
     player->normalization_events = 0;
     for (int count = 0; count < 64; count++) {
-        mpv_event *event = mpv_wait_event(player->handle, 0);
+        mpv_event *event = player->pending_event;
+        player->pending_event = NULL;
+        if (!event) event = mpv_wait_event(player->handle, 0);
         if (event->event_id == MPV_EVENT_NONE) return state;
         // A stopped file can still have queued load, EOF or failure events.
         // Only accept file events once the latest replacement has started.
@@ -742,14 +831,27 @@ int anthology_player_poll(AnthologyPlayer *player) {
             wake(player);
             return state | 2;
         }
-        if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+        gboolean decoder_reply = event->event_id == MPV_EVENT_GET_PROPERTY_REPLY &&
+            event->reply_userdata == (DECODER_PROBE_BASE | player->decoder_probe) && event->error >= 0;
+        if (event->event_id == MPV_EVENT_PROPERTY_CHANGE || decoder_reply) {
             mpv_event_property *property = event->data;
             if (g_str_equal(property->name, "sub-text")) {
                 player->subtitle_text = property->format == MPV_FORMAT_STRING && property->data &&
                     *(char **) property->data && **(char **) property->data;
-            } else if (g_str_equal(property->name, "hwdec-current")) {
-                g_free(player->decoder);
-                player->decoder = property->format == MPV_FORMAT_STRING && property->data ?
+            } else if (g_str_equal(property->name, "hwdec-current") ||
+                       g_str_equal(property->name, "video-format") || g_str_equal(property->name, "audio-codec-name")) {
+                char **slot = g_str_equal(property->name, "hwdec-current") ? &player->decoder :
+                    g_str_equal(property->name, "video-format") ? &player->video_codec : &player->audio_codec;
+                // Unavailable during teardown is distinct from a positive
+                // "no" after an in-stream software fallback. Retain the last
+                // observation for this file only.
+                if (slot == &player->decoder) {
+                    if (player->replacing || property->format != MPV_FORMAT_STRING ||
+                        !property->data || !*(char **) property->data) continue;
+                    player->decoder_probe++; // A newer observation supersedes a pending reply.
+                }
+                g_free(*slot);
+                *slot = property->format == MPV_FORMAT_STRING && property->data ?
                     g_strdup(*(char **) property->data) : NULL;
             } else {
                 double value = 0;
@@ -814,6 +916,11 @@ int anthology_player_poll(AnthologyPlayer *player) {
         if (event->event_id == MPV_EVENT_SEEK && player->seek_pending && player->seek_accepted)
             player->seek_started = TRUE;
         if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
+            // Property notifications can be coalesced across replacement.
+            // A synchronous read here can block GTK while mpv waits to draw.
+            if (player->render)
+                mpv_get_property_async(player->handle, DECODER_PROBE_BASE | ++player->decoder_probe,
+                                       "hwdec-current", MPV_FORMAT_STRING);
             if (player->seek_pending && player->seek_started) {
                 // The observed time-pos may still be queued behind this event.
                 double value;
@@ -825,16 +932,7 @@ int anthology_player_poll(AnthologyPlayer *player) {
             player->transport_error = ANTHOLOGY_PLAYBACK_FAILURE_UNKNOWN;
             state |= 8;
         }
-        if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
-            // Classify diagnostics without printing URLs, headers or arbitrary provider text.
-            mpv_event_log_message *log = event->data;
-            if (player->normalizing && log->log_level <= MPV_LOG_LEVEL_ERROR &&
-                (strstr(log->text, "loudnorm") || strstr(log->prefix, "anthology-normalize")))
-                player->normalization_chain_error = player->normalization_generation;
-            AnthologyPlaybackFailure hint = classify_transport(log);
-            if (hint != ANTHOLOGY_PLAYBACK_FAILURE_UNKNOWN)
-                player->transport_error = hint;
-        }
+        if (event->event_id == MPV_EVENT_LOG_MESSAGE) observe_log(player, event->data);
         if (event->event_id == MPV_EVENT_COMMAND_REPLY && (event->reply_userdata & NORMALIZATION_REQUEST_BASE)) {
             if (event->reply_userdata != (NORMALIZATION_REQUEST_BASE | player->normalization_generation)) continue;
             player->normalization_pending = FALSE;
@@ -859,29 +957,30 @@ int anthology_player_poll(AnthologyPlayer *player) {
         }
         if (event->event_id == MPV_EVENT_END_FILE) {
             player->monitor_split = FALSE;
-            mpv_event_end_file *end = event->data;
+            mpv_event_end_file end = *(mpv_event_end_file *)event->data;
             // A failed range request may end playback before PLAYBACK_RESTART.
             // Keep the requested position available to the recovery handler.
-            if (player->seek_pending && (end->reason == MPV_END_FILE_REASON_EOF ||
-                                         end->reason == MPV_END_FILE_REASON_ERROR)) {
+            if (player->seek_pending && (end.reason == MPV_END_FILE_REASON_EOF ||
+                                         end.reason == MPV_END_FILE_REASON_ERROR)) {
                 store_number(player, "time-pos", player->seek_target);
             }
             player->seek_pending = FALSE;
-            if (end->reason == MPV_END_FILE_REASON_ERROR) {
-                player->failure = classify_end_error(player, end->error);
+            if (end.reason == MPV_END_FILE_REASON_ERROR) {
+                if (end.error == MPV_ERROR_LOADING_FAILED) collect_load_error(player);
+                player->failure = classify_end_error(player, end.error);
                 // Some libavfilter failures surface only when audio starts,
                 // after the add command succeeded. Disable once before the
                 // coordinator's ordinary recovery retries the current item.
-                if (player->normalizing && (end->error == MPV_ERROR_AO_INIT_FAILED ||
+                if (player->normalizing && (end.error == MPV_ERROR_AO_INIT_FAILED ||
                     player->normalization_chain_error == player->normalization_generation)) {
                     state |= normalization_unavailable(player);
                     player->failure = ANTHOLOGY_PLAYBACK_FAILURE_NORMALIZATION;
                 }
-                g_printerr("libmpv media: %s (category=%d)\n", mpv_error_string(end->error), player->failure);
+                g_printerr("libmpv media: %s (category=%d)\n", mpv_error_string(end.error), player->failure);
                 state |= 2;
             }
             player->transport_error = ANTHOLOGY_PLAYBACK_FAILURE_UNKNOWN;
-            if (end->reason == MPV_END_FILE_REASON_EOF) state |= 4;
+            if (end.reason == MPV_END_FILE_REASON_EOF) state |= 4;
         }
         // Preserve file-boundary ordering for a prepared playlist handoff.
         if (state & (1 | 2 | 4 | 8 | 16 | 32)) { wake(player); return state; }
@@ -905,6 +1004,10 @@ gboolean anthology_player_has_subtitle_text(AnthologyPlayer *player) {
     return player->subtitle_text;
 }
 
+const char *anthology_player_hwdec(AnthologyPlayer *player) { return player->hwdec ? player->hwdec : "vaapi-copy,nvdec-copy"; }
+const char *anthology_player_renderer(AnthologyPlayer *player) { return player->renderer; }
+const char *anthology_player_video_codec(AnthologyPlayer *player) { return player->video_codec; }
+const char *anthology_player_audio_codec(AnthologyPlayer *player) { return player->audio_codec; }
 const char *anthology_player_decoder(AnthologyPlayer *player) { return player->decoder ? player->decoder : "no"; }
 
 void anthology_player_shutdown(AnthologyPlayer *player) {
@@ -926,6 +1029,8 @@ void anthology_player_free(AnthologyPlayer *player) {
     g_hash_table_unref(player->numbers);
     g_free(player->video_cache_directory);
     g_free(player->decoder);
+    g_free(player->audio_codec);
+    g_free(player->video_codec);
     g_main_context_unref(player->context);
     g_mutex_clear(&player->wake_lock);
     g_free(player);

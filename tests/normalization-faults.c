@@ -12,6 +12,13 @@ static uint64_t held_id, latest_id, failed_remove_id;
 static int deferred_stage, rewrites;
 static int end_reasons[6];
 static mpv_event event;
+static int http_stage;
+static gboolean http_next_file;
+
+void anthology_test_late_http_error(gboolean next_file) {
+    http_stage = 1;
+    http_next_file = next_file;
+}
 
 void anthology_test_normalization_reset(void) {
     hold_enable = late_captured = late_released = latest_replied = FALSE;
@@ -34,6 +41,22 @@ static gboolean normalization_command(const char **args, const char *operation) 
 
 mpv_handle *__real_mpv_create(void);
 mpv_handle *__wrap_mpv_create(void) { return player = __real_mpv_create(); }
+
+static int hook_error;
+void anthology_test_ytdl_unavailable(gboolean missing) {
+    hook_error = missing ? MPV_ERROR_OPTION_NOT_FOUND : MPV_ERROR_OPTION_ERROR;
+}
+
+int __real_mpv_set_option_string(mpv_handle *, const char *, const char *);
+int __wrap_mpv_set_option_string(mpv_handle *handle, const char *name, const char *value) {
+    if (hook_error && !strcmp(name, "ytdl")) {
+        g_assert_cmpstr(value, ==, "no");
+        int error = hook_error;
+        hook_error = 0;
+        return error;
+    }
+    return __real_mpv_set_option_string(handle, name, value);
+}
 
 int __real_mpv_command_async(mpv_handle*, uint64_t, const char**);
 int __wrap_mpv_command_async(mpv_handle *handle, uint64_t id, const char **args) {
@@ -65,6 +88,22 @@ int __wrap_mpv_set_property(mpv_handle *handle, const char *name, mpv_format for
 
 mpv_event *__real_mpv_wait_event(mpv_handle*, double);
 mpv_event *__wrap_mpv_wait_event(mpv_handle *handle, double timeout) {
+    // mpv prioritizes file events over buffered log messages. A new file
+    // between the two must end attribution to the previous load.
+    if (http_stage) {
+        static mpv_event_end_file end = {.reason = MPV_END_FILE_REASON_ERROR, .error = MPV_ERROR_LOADING_FAILED};
+        static mpv_event_log_message log = {.prefix = "ffmpeg", .level = "warn",
+            .text = "http: HTTP error 403 Forbidden", .log_level = MPV_LOG_LEVEL_WARN};
+        switch (http_stage++) {
+        case 1: event = (mpv_event) {.event_id = MPV_EVENT_END_FILE, .data = &end}; break;
+        case 2: event = (mpv_event) {.event_id = http_next_file ? MPV_EVENT_START_FILE : MPV_EVENT_IDLE}; break;
+        case 3: event = (mpv_event) {.event_id = MPV_EVENT_LOG_MESSAGE, .data = &log}; break;
+        default:
+            event = (mpv_event) {.event_id = MPV_EVENT_END_FILE, .data = &end};
+            http_stage = 0;
+        }
+        return &event;
+    }
     if (late_released) {
         late_released = late_captured = FALSE;
         event = (mpv_event) {.event_id = MPV_EVENT_COMMAND_REPLY, .error = MPV_ERROR_COMMAND, .reply_userdata = held_id};

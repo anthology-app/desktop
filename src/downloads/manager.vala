@@ -343,35 +343,35 @@ namespace Anthology {
             }
         }
 
-        public async void add (MediaItem item, string mode, string variant, int quality, string destination) throws Error {
+        public async void add (MediaItem item, string mode, string variant, int quality, string destination, Cancellable? token = null) throws Error {
             if (relocating) throw new IOError.BUSY ("Download folders are changing");
             if (closing || !item.playable || item.live) throw new IOError.INVALID_ARGUMENT ("Choose a finished media item");
             operations++;
             try {
                 // Validate before attaching a new owner; changed files remain untouched.
-                yield local_download (library, item.id, variant, variant == "audio" ? 0 : quality, lifetime);
+                yield local_download (library, item.id, variant, variant == "audio" ? 0 : quality, token ?? lifetime);
                 yield library.run ((r) => {
                     var media = LibraryService.save_item (r, item, mode);
                     r.downloads.request (media.id, variant, quality, destination == directory ? destination_for (variant) : destination, null, true);
-                });
+                }, token);
                 refresh ();
             } finally { operations--; }
         }
 
-        public async void playlist (string id, string variant, int quality, string destination) throws Error {
+        public async void playlist (string id, string variant, int quality, string destination, Cancellable? token = null) throws Error {
             if (relocating) throw new IOError.BUSY ("Download folders are changing");
             operations++;
             try {
                 yield library.run ((r) => {
                     r.downloads.save_plan (new Storage.DownloadPlan (id, variant, quality, destination == directory ? destination_for (variant) : destination));
-                });
+                }, token);
                 refresh ();
             } finally { operations--; }
         }
 
-        public async void remove_playlist_downloads (string id) throws Error {
+        public async void remove_playlist_downloads (string id, Cancellable? token = null) throws Error {
             operations++;
-            try { yield library.run ((r) => { r.downloads.release_playlist_downloads (id); }); refresh (); }
+            try { yield library.run ((r) => { r.downloads.release_playlist_downloads (id); }, token); refresh (); }
             finally { operations--; }
         }
 
@@ -388,7 +388,7 @@ namespace Anthology {
             } finally { operations--; }
         }
 
-        public async void retry (string id) throws Error {
+        public async void retry (string id, Cancellable? token = null) throws Error {
             operations++;
             try {
                 Storage.Job? current = null;
@@ -398,24 +398,24 @@ namespace Anthology {
                         if (!r.downloads.wanted (id)) throw new IOError.INVALID_ARGUMENT ("Download has no remaining owners");
                         r.downloads.transition (id, "pending"); current = r.downloads.job (id);
                     }
-                }, lifetime);
+                }, token ?? lifetime);
                 if (current != null) yield recover_published (current, lifetime);
                 refresh ();
             } finally { operations--; }
         }
 
-        public async void cancel_job (string id) throws Error {
+        public async void cancel_job (string id, Cancellable? token = null) throws Error {
             operations++;
             try {
                 if (active_id == id && active_cancel != null) active_cancel.cancel ();
-                yield library.run ((r) => { if (r.downloads.job (id).state == "pending") r.downloads.transition (id, "cancelled"); });
+                yield library.run ((r) => { if (r.downloads.job (id).state == "pending") r.downloads.transition (id, "cancelled"); }, token);
                 refresh ();
             } finally { operations--; }
         }
 
-        public async void release (string id) throws Error {
+        public async void release (string id, Cancellable? token = null) throws Error {
             operations++;
-            try { yield library.run ((r) => { r.downloads.release_individual (id); }); refresh (); }
+            try { yield library.run ((r) => { r.downloads.release_individual (id); }, token); refresh (); }
             finally { operations--; }
         }
 
@@ -501,7 +501,7 @@ namespace Anthology {
             try {
                 intact = (yield Storage.FileSafety.fingerprint_async (job.final_path, token)) == job.fingerprint;
                 if (intact) {
-                    var info = yield File.new_for_path (job.final_path).query_info_async (FileAttribute.STANDARD_SIZE,
+                    var info = yield Storage.FileSafety.local_file (job.final_path).query_info_async (FileAttribute.STANDARD_SIZE,
                         FileQueryInfoFlags.NOFOLLOW_SYMLINKS, Priority.DEFAULT, token);
                     bytes = info.get_size ();
                 }
@@ -689,11 +689,11 @@ namespace Anthology {
                             throw IOError.from_errno (Posix.errno);
                     }, active_cancel);
                 }
-                var staging = File.new_for_path (staging_path (job));
+                var staging = Storage.FileSafety.local_file (staging_path (job));
                 yield load_rows ();
                 string source = yield run_attempts (job, media.service_id, active_cancel);
                 active_cancel.set_error_if_cancelled ();
-                var path = File.new_for_path (source);
+                var path = Storage.FileSafety.local_file (source);
                 if (path.get_parent () == null || !path.get_parent ().equal (staging)) throw new HelperError.PROTOCOL ("Download escaped staging");
                 string basename = path.get_basename ();
                 int dot = basename.last_index_of_char ('.');

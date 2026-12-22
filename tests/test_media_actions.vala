@@ -158,11 +158,11 @@ private async void exercise (Adw.Application app) throws Error {
     window.destroy ();
     // Shutdown drains accepted writes rather than dropping the last user edit.
     bool finished = false, follow_finished = false;
-    service.set_media_liked.begin (song, "music", false, (source, result) => {
+    service.set_media_liked.begin (song, "music", false, null, (source, result) => {
         try { service.set_media_liked.end (result); } catch (Error e) { error ("Fixture close failed"); }
         finished = true;
     });
-    service.set_creator_followed.begin (new MediaItem ("UCclose", "channel", "Closing fixture"), true, (source, result) => {
+    service.set_creator_followed.begin (new MediaItem ("UCclose", "channel", "Closing fixture"), true, null, (source, result) => {
         try { service.set_creator_followed.end (result); } catch (Error e) { error ("Fixture follow close failed"); }
         follow_finished = true;
     });

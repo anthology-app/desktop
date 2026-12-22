@@ -67,6 +67,11 @@ namespace Anthology.Storage {
                 case "dearrow_titles": case "dearrow_thumbnails": case "sponsorblock_highlights":
                 case "sponsorblock_selfpromo": case "sponsorblock_interaction": case "sponsorblock_intro": case "sponsorblock_outro":
                 case "sponsorblock_preview": case "sponsorblock_hook": case "sponsorblock_filler": case "sponsorblock_music_offtopic": return "false";
+                case "sponsorblock_sponsor": return "true";
+                case "sponsorblock_manual_sponsor": case "sponsorblock_manual_selfpromo": case "sponsorblock_manual_interaction":
+                case "sponsorblock_manual_intro": case "sponsorblock_manual_outro": case "sponsorblock_manual_preview":
+                case "sponsorblock_manual_hook": case "sponsorblock_manual_filler": case "sponsorblock_manual_music_offtopic": return "false";
+                case "mcp_permissions": return "0";
                 case "navigation_rail": case "mcp_enabled": case "welcome_seen": return "false";
                 case "hardware_decoding": case "video_previews": case "music_cache_enabled": case "remember_playback": case "remember_queue": return "true";
                 case "music_cache_mib": return "1024";
@@ -110,7 +115,11 @@ namespace Anthology.Storage {
 
         public void set_setting (string key, string value) throws Error {
             default_value (key);
-            if (key == "proxy_mode") {
+            if (key == "mcp_permissions") {
+                int mask;
+                if (!int.try_parse (value, out mask) || value != mask.to_string () || mask < 0 || mask > 15)
+                    throw new StorageError.INVALID ("Invalid MCP permissions");
+            } else if (key == "proxy_mode") {
                 if (!(value in new string[] {"system", "direct", "custom"})) throw new StorageError.INVALID ("Invalid proxy mode");
             } else if (key == "proxy_endpoint") {
                 if (value != "") {

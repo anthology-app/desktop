@@ -1,4 +1,6 @@
 namespace Anthology {
+    public enum DecoderFallback { NONE, COPY, SOFTWARE }
+
     public abstract class PlaybackBackend : Object {
         public signal void ready ();
         public signal void loaded ();
@@ -20,7 +22,10 @@ namespace Anthology {
         public virtual int video_pixel_height { get { return 0; } }
         public virtual bool network_metered { get { return NetworkMonitor.get_default ().network_metered; } }
         public virtual PlaybackFailure failure () { return PlaybackFailure.UNKNOWN; }
+        public virtual Json.Object statistics () { return new Json.Object (); }
         public virtual void hardware_decoding (bool enabled) {}
+        public virtual string hardware_decoder { owned get { return "no"; } }
+        public virtual void decoder_fallback (DecoderFallback fallback) {}
         public virtual bool set_normalization (bool enabled) { return !enabled; }
         public virtual bool uses_native_network { get { return false; } }
         public virtual async void prepare_network (Json.Object? resolution, Cancellable? cancel = null) throws Error {}
@@ -56,6 +61,8 @@ namespace Anthology {
         private const uint64 VIDEO_CACHE_FREE_RESERVE = 1024 * (uint64) 1024 * 1024;
         private NativePlayer? native;
         private Gdk.GLContext? render_context;
+        private int buffer_width;
+        private int buffer_height;
         private bool queued;
         private bool last_buffering;
         private bool last_seekable;
@@ -64,6 +71,17 @@ namespace Anthology {
         private double last_speed;
         private bool native_file_loaded;
         private bool video_frame_reported;
+        private bool hardware_enabled = true;
+        private bool prefer_copy;
+        private DecoderFallback fallback;
+        internal bool copy_only {
+            get { return prefer_copy; }
+            set {
+                if (prefer_copy == value) return;
+                prefer_copy = value;
+                if (hardware_enabled) apply_decoder ();
+            }
+        }
         private int last_video_width;
         private int last_video_height;
         private PlaybackFailure failure_reason;
@@ -101,7 +119,7 @@ namespace Anthology {
         public override int video_pixel_height { get { return native_file_loaded ? last_video_height : 0; } }
         public override bool network_metered { get { return network_monitor.network_metered; } }
         public bool has_subtitle_text { get { return native != null && native.has_subtitle_text (); } }
-        public string hardware_decoder { owned get { return native == null ? "no" : native.decoder (); } }
+        public override string hardware_decoder { owned get { return native == null ? "no" : native.decoder (); } }
         public double dropped_frames { get { return native == null ? 0 : native.number ("frame-drop-count"); } }
         public double decoder_dropped_frames { get { return native == null ? 0 : native.number ("decoder-frame-drop-count"); } }
         public override bool buffering { get { return native != null && native.flag ("paused-for-cache"); } }
@@ -121,13 +139,14 @@ namespace Anthology {
         private MpvBackend.with_player (owned NativePlayer? player, bool display) throws Error {
             native = (owned) player;
             if (native == null) throw new IOError.FAILED ("Cannot initialize libmpv");
+            hardware_enabled = display;
             if (display) setup_view ();
             native.set_wakeup (poll_player);
         }
 
         private void setup_view () {
             view = new Gtk.GLArea ();
-            view.set_use_es (false);
+            view.set_allowed_apis (Gdk.GLAPI.GL);
             view.set_required_version (3, 2);
             view.set_auto_render (false);
             view.hexpand = true;
@@ -140,10 +159,17 @@ namespace Anthology {
                 if (render_context != null) { view.queue_render (); return; }
                 if (native.realize (view) < 0) { emit_failure (PlaybackFailure.VIDEO_OUTPUT); return; }
                 render_context = view.get_context ();
+                if (hardware_enabled) apply_decoder ();
                 ready ();
             });
+            // GtkGLArea supplies the actual framebuffer size in device
+            // pixels, including after an output or fractional scale change.
+            view.resize.connect ((width, height) => {
+                buffer_width = width;
+                buffer_height = height;
+            });
             view.render.connect (() => {
-                if (native != null && native.render (view) && native_file_loaded && !video_frame_reported && video_width > 0) {
+                if (native != null && native.render (buffer_width, buffer_height) && native_file_loaded && !video_frame_reported && video_width > 0) {
                     video_frame_reported = true;
                     first_video_frame ();
                 }
@@ -197,7 +223,55 @@ namespace Anthology {
             if (!closing && transport_modified) transport_changed ();
         }
 
-        public override void hardware_decoding (bool enabled) { command ({"set", "hwdec", enabled ? "vaapi-copy,nvdec-copy" : "no"}); }
+        public override void hardware_decoding (bool enabled) {
+            if (hardware_enabled == enabled) return;
+            hardware_enabled = enabled;
+            apply_decoder ();
+        }
+
+        public override void decoder_fallback (DecoderFallback fallback) {
+            if (this.fallback == fallback) return;
+            this.fallback = fallback;
+            apply_decoder ();
+        }
+
+        private void apply_decoder () {
+            if (closing || native == null) return;
+            string method = fallback == DecoderFallback.SOFTWARE ? "no" :
+                (copy_only || fallback == DecoderFallback.COPY) ? "vaapi-copy,nvdec-copy" : native.hwdec ();
+            command ({"set", "hwdec", hardware_enabled ? method : "no"});
+        }
+
+        // Only cached mpv properties. Never query files, stream names or
+        // provider metadata here, even when the caller is the local UI.
+        public override Json.Object statistics () {
+            var result = new Json.Object ();
+            if (native == null || closing) return result;
+            result.set_boolean_member ("hardware_enabled", hardware_enabled);
+            if (native.renderer () != null) result.set_string_member ("renderer", native.renderer ());
+            if (!native_file_loaded) return result;
+            result.set_double_member ("buffered_seconds", double.max (0, buffered_seconds));
+            if (native.audio_codec () != null) result.set_string_member ("audio_codec", native.audio_codec ());
+            double audio_rate = native.number ("audio-bitrate");
+            if (audio_rate > 0) result.set_double_member ("audio_bitrate", audio_rate);
+            if (last_video_width <= 0 || last_video_height <= 0) return result;
+            result.set_int_member ("width", last_video_width);
+            result.set_int_member ("height", last_video_height);
+            if (native.video_codec () != null) result.set_string_member ("video_codec", native.video_codec ());
+            double video_rate = native.number ("video-bitrate");
+            if (video_rate > 0) result.set_double_member ("video_bitrate", video_rate);
+            double fps = native.number ("container-fps");
+            if (fps > 0) result.set_double_member ("fps", fps);
+            result.set_int_member ("renderer_dropped_frames", (int64) dropped_frames);
+            result.set_int_member ("decoder_dropped_frames", (int64) decoder_dropped_frames);
+            if (video_frame_reported) {
+                string active = hardware_decoder;
+                bool software = active == "no" || active == "";
+                result.set_string_member ("decoder", software ? "software" : active);
+                result.set_boolean_member ("hardware_fallback", hardware_enabled && (software || (!copy_only && active.has_suffix ("-copy"))));
+            }
+            return result;
+        }
         public override bool set_normalization (bool enabled) {
             return native != null && !closing && native.configure_normalization (enabled) >= 0;
         }
@@ -369,12 +443,15 @@ namespace Anthology {
                 throw new IOError.FAILED ("Cannot load preloaded song");
         }
 
+        internal static int64 video_cache_budget (uint64 available) {
+            if (available < VIDEO_CACHE_FREE_RESERVE + VIDEO_CACHE_MIN_BYTES) return 0;
+            return (int64) uint64.min ((uint64) VIDEO_CACHE_MAX_BYTES, available - VIDEO_CACHE_FREE_RESERVE);
+        }
+
         private static async int64 available_video_cache (string directory, Cancellable? cancel) {
             try {
-                var info = yield File.new_for_path (directory).query_filesystem_info_async (FileAttribute.FILESYSTEM_FREE, Priority.LOW, cancel);
-                uint64 available = info.get_attribute_uint64 (FileAttribute.FILESYSTEM_FREE);
-                if (available >= VIDEO_CACHE_FREE_RESERVE + VIDEO_CACHE_MIN_BYTES)
-                    return (int64) uint64.min ((uint64) VIDEO_CACHE_MAX_BYTES, available - VIDEO_CACHE_FREE_RESERVE);
+                var info = yield Storage.FileSafety.local_file (directory).query_filesystem_info_async (FileAttribute.FILESYSTEM_FREE, Priority.LOW, cancel);
+                return video_cache_budget (info.get_attribute_uint64 (FileAttribute.FILESYSTEM_FREE));
             } catch (Error ignored) {} // A smaller memory buffer remains available.
             return 0;
         }
