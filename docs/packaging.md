@@ -68,7 +68,7 @@ The current native library schema is 22. It extends shared schema 9 with device-
 
 New versions migrate libraries automatically and preserve saved data and existing pairing. Libraries that have not enabled sync retain its disabled default. Quit Anthology and back up the application data directory before testing package downgrades. Schema 16 and later require a desktop build that can publish cached catalog rows when they become eligible to sync. Package removal preserves user data. The disposable transaction check seeds a schema-1 library, verifies migration to the current schema and its local tables, and confirms saved likes survive with sync and activity sharing disabled.
 
-Versions 0.2.31 through 0.2.33 use the same library format as 0.2.30. Switching between these versions requires no database conversion.
+Versions 0.2.31 through 0.2.34 use the same library format as 0.2.30. Switching between these versions requires no database conversion.
 
 Version 0.2.30 upgrades the desktop library to schema 22 and preserves existing queues and Android pairing. Keep a full application-data backup from before upgrading if you may return to 0.2.29 or earlier.
 
