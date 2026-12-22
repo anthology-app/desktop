@@ -153,6 +153,10 @@ The application check uses temporary state for browsing, playback, and restart/r
 
 ## Loading and refreshes
 
+Followed Artists and Subscriptions show the local creator strip before loading songs or uploads. A category switch retains one model per nonempty library category, up to 500 results and 1,000 creators per model. The pane restores the filter, sort and scroll position while it checks the latest data. A targeted change can discard a saved model. Playlists fetch 100 matching playable entries at a time. Filtering, Play and Shuffle still cover the whole playlist.
+
+The desktop stores up to 32 normalized first pages for artists, albums, channels and public playlists in the local library, each limited to 128 KiB. Public playlist pages expire after five minutes and other detail pages after 30 minutes. Reading a page does not extend its lifetime. Clear the metadata cache to delete the snapshots. They are excluded from backup and sync. Searches, comments, related items, subsequent page requests and playback resolutions are excluded from this persistent cache.
+
 Subscriptions open from the local metadata cache and merge new uploads by video ID, ordered by publication time. Successful checks stay fresh for 30 minutes across app restarts. Refreshes keep existing content visible, prioritize the selected library mode, and publish each channel independently. Unsubscribing removes the channel's feed references and refresh state; an in-flight response can only commit against the same follow occurrence.
 
 Video subscriptions refresh through the YouTube browsing provider. Each refresh requests the latest channel page and merges uploads into the local cache, retaining older saved entries. Manual refresh invalidates the cached provider response so the next request checks for new uploads.
@@ -189,7 +193,7 @@ Unchanged downloaded files reuse a successful full verification within the curre
 
 The schema-13 upgrade clears existing Video subscription and Home metadata once: old RSS entries cannot distinguish Shorts from regular uploads. Channel refresh checks and older-page bookmarks reset so filtered provider pages rebuild the cache immediately. Subscriptions, saved playlists, likes, history, queues, downloads, and Music caches remain intact. Browsing filters explicit Shorts endpoints, renderer types, and thumbnail badges; duration and title text do not determine whether a video is a Short.
 
-Music cache startup and listing inspect metadata and audio file sizes without reading the entire audio cache. Audio blocks are verified before playback consumes them; successful hashes remain valid only while the file identity, size, permissions, and nanosecond modification/change times remain unchanged. Missing or corrupt blocks invalidate their cached song.
+Music cache startup checks manifests and audio file sizes. Cached Songs lists complete entries from the in-memory block inventory and checks files in the background. Audio blocks are verified before playback consumes them; successful hashes remain valid only while the file identity, size, permissions, and nanosecond modification/change times remain unchanged. Missing or corrupt blocks invalidate their cached song.
 
 Artwork writes update a local usage and access-order index and evict excess entries immediately. A single maintenance pass after a burst of writes reconciles the directory; explicit cache maintenance still scans it.
 
@@ -324,6 +328,8 @@ DeArrow and Return YouTube Dislike each share pending requests by video ID. Each
 The video player shows the current thumbnail during extraction and initial buffering, including cached DeArrow artwork when enabled. It removes the thumbnail on libmpv's playback-restart signal, after file loading, and leaves the video visible during subsequent buffering. The overlay does not intercept player input.
 
 Leaving the video watch page moves playback into a floating mini player at the bottom right, with play/pause, seeking, volume, expand, and close controls. Expanding preserves the video surface and playback position and returns keyboard focus to the video when it came from the mini player. Closing stops playback, including pending extraction. Video playback uses this overlay in both sections, while songs keep the bottom player bar. Both compact players share the current-item menu for Share, Like, Add to playlist, Download, details, and creator navigation when available. Songs also offer Start Radio and Up Next. Up Next (Ctrl+J) opens beside the content on wide windows and on a dedicated page on narrow windows. Video queues appear on the watch page. The menu follows the current queue occurrence without restarting playback.
+
+Selecting a song in Music starts it at the beginning, including when selecting the same queue entry again. Play after reopening uses the restored queue position when playback memory is enabled. Pausing and resuming, stream recovery and timestamped links preserve their requested positions.
 
 Ordinary Video clicks start a fresh single-video session and retain the selected video's saved position. Only explicit enqueue actions and playlist playback build a queue. Playlist titles, order, and the current occurrence survive restart when queue memory is enabled. Play next inserts ahead of upcoming videos; Add to queue appends. Upcoming videos can be dragged into order or moved with the row menu, without changing the current occurrence. Music keeps its existing queue behavior.
 
