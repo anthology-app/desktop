@@ -267,7 +267,11 @@ namespace Anthology {
                 enabled = r.state.setting ("live_search_suggestions") == "true";
                 history_paused = r.search.history_paused ();
             }); }
-            catch (Error ignored) {}
+            catch (Error e) {
+                description = _("Could not load search preferences");
+                sensitive = false;
+                return;
+            }
             live.active = enabled; paused.active = history_paused;
             updating = false; live.sensitive = paused.sensitive = true;
         }
@@ -277,15 +281,23 @@ namespace Anthology {
             try {
                 yield library.run ((r) => { r.state.set_setting (key, enabled ? "true" : "false"); });
                 library.search_changed ();
-            } catch (Error ignored) { updating = true; row.active = !enabled; updating = false; }
+            } catch (Error e) {
+                updating = true; row.active = !enabled; updating = false;
+                report_error (_("Could not save search preferences"));
+            }
             row.sensitive = true;
         }
 
         private async void clear_history () {
             clear.sensitive = false;
             try { yield library.run ((r) => { r.search.clear (); }); library.search_changed (); }
-            catch (Error ignored) {}
+            catch (Error e) { report_error (_("Could not clear search history")); }
             clear.sensitive = true;
+        }
+
+        private void report_error (string message) {
+            var dialog = get_ancestor (typeof (Adw.PreferencesDialog)) as Adw.PreferencesDialog;
+            if (dialog != null) dialog.add_toast (new Adw.Toast (message));
         }
     }
 }

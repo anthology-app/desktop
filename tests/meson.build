@@ -184,7 +184,8 @@ if get_option('native_app')
     dependencies: ui_dep,
     include_directories: include_directories('../src', '../src/storage'), c_args: app_c_args)
   dbus_run_session = find_program('dbus-run-session')
-  test('desktop protocols and lifecycle', dbus_run_session, args: ['--', desktop_tests.full_path()], timeout: 30)
+  test('desktop protocols and lifecycle', dbus_run_session, args: ['--', desktop_tests.full_path()],
+    depends: desktop_tests, timeout: 30)
   recommendation_tests = executable('test-recommendations', files('playback-doubles.vala', 'test_recommendations.vala') + performance_counters,
     dependencies: core_dep,
     include_directories: include_directories('.', '../src', '../src/storage'), c_args: app_c_args, link_args: performance_links)

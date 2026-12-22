@@ -60,7 +60,13 @@ namespace Anthology {
             try { yield library.run ((r) => {
                 selected = r.state.setting ("proxy_mode"); address = r.state.setting ("proxy_endpoint"); auth = r.state.setting ("proxy_auth") == "true";
             }, token); }
-            catch (Error ignored) { if (current (token)) status.label = _("Network settings could not be loaded"); }
+            catch (Error ignored) {
+                if (current (token)) {
+                    update_rows ();
+                    status.label = _("Network settings could not be loaded");
+                }
+                return;
+            }
             if (!current (token)) return;
             mode.selected = selected == "custom" ? 2 : selected == "direct" ? 1 : 0;
             endpoint.text = address; authentication.active = auth;
