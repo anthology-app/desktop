@@ -160,14 +160,37 @@ private void test_playlist_entry_undo () throws Error {
         string first = r.playlists.append (playlist, media);
         string removed_id = r.playlists.append (playlist, media);
         r.playlists.append (playlist, media);
-        var removed = r.playlists.entries (playlist)[1];
-        r.playlists.remove_entry (playlist, removed_id);
+        var removed = r.playlists.remove_for_undo (playlist, removed_id);
         string concurrent = r.playlists.append (playlist, media);
-        r.playlists.restore_entry (playlist, removed, removed.ordinal);
+        r.playlists.restore_entry (removed);
         var restored = r.playlists.entries (playlist);
-        assert (restored.length == 4 && restored[0].id == first && restored[1].id == removed_id && restored[3].id == concurrent);
-        r.playlists.restore_entry (playlist, removed, 0);
+        assert (restored.length == 4 && restored[0].id == first && restored[1].id != removed_id &&
+            restored[1].media_id == media && restored[3].id == concurrent);
+        r.playlists.restore_entry (removed);
         assert (r.playlists.entries (playlist).length == 4);
+    });
+    fixture.cleanup ();
+}
+
+private void test_undo_after_collection () throws Error {
+    var fixture = new Fixture ();
+    PlaylistRemoval? removed = null;
+    fixture.run ((r) => {
+        var media = r.catalog.save_media ("aaaaaaaaaaa", "song", "Only reference");
+        var artist = r.catalog.save_creator ("UCfixture", "artist", "Artist");
+        r.catalog.link_creator (media.id, artist.id);
+        var list = r.playlists.create ("Undo", "music");
+        removed = r.playlists.remove_for_undo (list.id, r.playlists.append (list.id, media.id));
+    });
+    fixture.run ((r) => {
+        r.state.cache ("feed.test", r.catalog.save_media ("bbbbbbbbbbb", "song", "Other").id, get_real_time () + 100000000);
+    });
+    fixture.run ((r) => {
+        assert (r.catalog.find_media ("aaaaaaaaaaa") == null);
+        r.playlists.restore_entry (removed);
+        var restored = r.playlists.entries (removed.playlist_id)[0];
+        assert (r.catalog.get_media (restored.media_id).title == "Only reference");
+        assert (r.catalog.creators_for_media (restored.media_id)[0].name == "Artist");
     });
     fixture.cleanup ();
 }
@@ -1550,6 +1573,7 @@ int main (string[] args) {
     Test.add_func ("/storage/library-query-paging-search-sort", () => checked (test_library_queries));
     Test.add_func ("/storage/catalog-restart", () => checked (test_catalog_restart));
     Test.add_func ("/storage/artwork-persistence", () => checked (test_artwork_persistence));
+    Test.add_func ("/storage/playlist-undo-after-collection", () => checked (test_undo_after_collection));
     Test.add_func ("/storage/playlist-entry-undo", () => checked (test_playlist_entry_undo));
     Test.add_func ("/storage/playlist-order", () => checked (test_playlists));
     Test.add_func ("/storage/mirror-refresh", () => checked (test_mirrors));
