@@ -288,9 +288,16 @@ namespace Anthology {
             if (view == null) return false;
             for (uint i = 0; i < view.count; i++) {
                 var row = (LibraryResult) view.model.get_item (i);
-                if (items.contains (mode + ":" + row.item.id)) return true;
+                if (items.contains (mode + ":" + row.item.id) ||
+                    (mode == "music" && row.item.kind == "video" && items.contains ("video:" + row.item.id))) return true;
             }
             return false;
+        }
+
+        private bool available_offline (MediaItem item, string id, HashTable<string, bool> videos,
+                                        HashTable<string, bool>? audio) {
+            if (item.live) return false;
+            return (audio != null && audio.contains (id)) || (item.kind == "video" && videos.contains (id));
         }
 
         private void invalidate_playlist () {
@@ -710,11 +717,12 @@ namespace Anthology {
                             string[] ids = {};
                             foreach (var item in media) ids += item.id;
                             var links = r.catalog.page_creators (ids);
-                            var available = r.downloads.available_media (ids, mode == "music" ? "audio" : "video", mode == "music" ? 0 : quality);
+                            var videos = r.downloads.available_media (ids, "video", quality);
+                            var audio = mode == "music" ? r.downloads.available_media (ids, "audio", 0) : null;
                             foreach (var item in media) {
                                 var loaded_item = LibraryService.from_creators (item, mode,
                                     links.contains (item.id) ? links[item.id].data : new Storage.Creator[0]);
-                                page += new LibraryResult (loaded_item, available.contains (item.id) ? _("Available offline") : "");
+                                page += new LibraryResult (loaded_item, available_offline (loaded_item, item.id, videos, audio) ? _("Available offline") : "");
                             }
                             if (media.length < int.min (PAGE_SIZE, limit - loaded)) break;
                         }
@@ -1175,14 +1183,15 @@ namespace Anthology {
                         foreach (var entry in entries)
                             if (entry.media_id != null && !entry.unavailable) ids += entry.media_id;
                         var links = r.catalog.page_creators (ids);
-                        var available = r.downloads.available_media (ids, mode == "music" ? "audio" : "video", mode == "music" ? 0 : quality);
+                        var videos = r.downloads.available_media (ids, "video", quality);
+                        var audio = mode == "music" ? r.downloads.available_media (ids, "audio", 0) : null;
                         foreach (var entry in entries) {
                             int position = offset++;
                             if (entry.media_id == null || entry.unavailable) continue;
                             var item = LibraryService.from_creators (r.catalog.get_media (entry.media_id), mode,
                                 links.contains (entry.media_id) ? links[entry.media_id].data : new Storage.Creator[0]);
                             if (!item.playable || !matches (item, query)) continue;
-                            var result = new LibraryResult (item, available.contains (entry.media_id) ? _("Available offline") : "");
+                            var result = new LibraryResult (item, available_offline (item, entry.media_id, videos, audio) ? _("Available offline") : "");
                             result.entry = entry; result.position = position; result.total = total;
                             desired += result;
                             if (desired.length == target) break;

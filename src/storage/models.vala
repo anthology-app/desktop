@@ -222,6 +222,7 @@ namespace Anthology.Storage {
     }
 
     public class QueueSnapshot : Object {
+        public const int MAX_ENTRIES = 100000;
         public Entry[] entries = {};
         public string context = "queue";
         public string title = "";

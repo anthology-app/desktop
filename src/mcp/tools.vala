@@ -609,7 +609,7 @@ namespace Anthology {
                 var item = yield media (required (args, "id"), mode, cancel);
                 cancel.set_error_if_cancelled ();
                 queue = player.queue (mode);
-                if (player.busy || queue.tracks.length >= 10000) throw new McpError.FAILED ("The queue is busy or full.");
+                if (player.busy || queue.tracks.length >= Storage.QueueSnapshot.MAX_ENTRIES) throw new McpError.FAILED ("The queue is busy or full.");
                 var existing = new GenericSet<string> (str_hash, str_equal);
                 foreach (var track in queue.tracks) if (track.item.id == item.id) existing.add (track.entry.id);
                 if (action == "next") yield player.enqueue_next (item, mode);

@@ -945,7 +945,7 @@ namespace Anthology {
         }
 
         public async void add_collection (MediaItem[] items, string section) {
-            if (busy || closing || items.length > 10000 || !(section in new string[] {"video", "music"})) return;
+            if (busy || closing || items.length > Storage.QueueSnapshot.MAX_ENTRIES || !(section in new string[] {"video", "music"})) return;
             bool playable = false;
             foreach (var item in items) if (item.playable) { playable = true; break; }
             if (!playable) return;
@@ -974,7 +974,7 @@ namespace Anthology {
                     if (request_id != null) {
                         string? receipt = r.mcp.receipt (request_id, fingerprint);
                         if (receipt != null) { ids = receipt.split (","); return; }
-                        if (q.tracks.length + items.length > 10000)
+                        if (q.tracks.length + items.length > Storage.QueueSnapshot.MAX_ENTRIES)
                             throw new Storage.StorageError.INVALID ("The queue is full");
                         if (prepare != null) collection = prepare (r);
                     }
@@ -1102,7 +1102,7 @@ namespace Anthology {
         // remain usable if validation or persistence fails; extraction errors keep
         // the accepted collection selected so Retry can resolve it again.
         public async void play_collection (MediaItem[] items, string section, bool shuffled = false, MediaItem? origin = null) {
-            if (closing || !(section in new string[] {"video", "music"}) || items.length > 10000) return;
+            if (closing || !(section in new string[] {"video", "music"}) || items.length > Storage.QueueSnapshot.MAX_ENTRIES) return;
             MediaItem[] playable = {};
             foreach (var item in items) if (item.playable) playable += item;
             if (playable.length == 0) return;
@@ -1138,9 +1138,14 @@ namespace Anthology {
                 trace_startup ("previous-position-saved");
                 yield library.run_timed ((r) => {
                     QueueTrack[] tracks = {};
+                    var identities = new HashTable<string, string> (str_hash, str_equal);
                     foreach (var item in playable) {
-                        var media = LibraryService.save_item (r, item, section);
-                        var track = new QueueTrack (r.state.new_queue_entry (media.id), item);
+                        string? media_id = identities[item.id];
+                        if (media_id == null) {
+                            media_id = LibraryService.save_item (r, item, section).id;
+                            identities[item.id] = media_id;
+                        }
+                        var track = new QueueTrack (r.state.new_queue_entry (media_id), item);
                         track.entry.download_job = download_job;
                         track.suggested = seed != null && tracks.length > 0;
                         tracks += track;
@@ -1443,7 +1448,7 @@ namespace Anthology {
                 var past = new Queue<string> ();
                 for (int i = 0; i < tracks.length; i++)
                     if (tracks[i].autoplay_origin != null && q.is_past (i)) past.push_tail (tracks[i].entry.id);
-                int trim = int.max ((int) past.length - SESSION_LIMIT, tracks.length + items.length - 10000);
+                int trim = int.max ((int) past.length - SESSION_LIMIT, tracks.length + items.length - Storage.QueueSnapshot.MAX_ENTRIES);
                 while (trim-- > 0 && !past.is_empty ()) removed.add (past.pop_head ());
                 if (removed.length > 0) {
                     tracks = {};
@@ -1460,7 +1465,7 @@ namespace Anthology {
             }
             yield library.run ((r) => {
                 foreach (var item in items) {
-                    if (tracks.length >= 10000) break;
+                    if (tracks.length >= Storage.QueueSnapshot.MAX_ENTRIES) break;
                     if (!item.playable || (!autoplay && (seen.contains (item.id) || duplicate_recording (item, avoided)))) continue;
                     if (personalized_radio && RecommendationService.music_taste (r, item, false).blocked) continue;
                     Storage.Media? media = autoplay ? r.catalog.find_media (item.id) : null;
@@ -1491,7 +1496,7 @@ namespace Anthology {
             if (busy || closing || suspended || loading_suggestions || !loaded || recommendations == null ||
                 !autoplay_music || radio_seed != null) return;
             var q = music;
-            if (q.repeat_mode != "off" || q.tracks.length >= 10000 || current_item == null) return;
+            if (q.repeat_mode != "off" || q.tracks.length >= Storage.QueueSnapshot.MAX_ENTRIES || current_item == null) return;
             int[] upcoming = q.upcoming (3);
             if (upcoming.length > 2) return;
             // Give the last manually queued song a chance to seed autoplay.
@@ -1618,8 +1623,10 @@ namespace Anthology {
                     yield library.run ((r) => {
                         var media = r.catalog.find_media (item.id);
                         bool audio = operation == "resolve_music";
-                        saved = media != null && r.downloads.suitable_file (media.id, audio ? "audio" : "video",
-                            audio ? 0 : video_height, null) != null;
+                        if (media == null) return;
+                        saved = r.downloads.suitable_file (media.id, audio ? "audio" : "video", audio ? 0 : video_height) != null;
+                        if (!saved && section == "music" && !audio)
+                            saved = r.downloads.suitable_file (media.id, "audio") != null;
                     }, token);
                     if (saved) return null;
                 }
@@ -1692,6 +1699,12 @@ namespace Anthology {
                             cancel, rejected_downloads);
                     trace_startup ("local-file-check");
                     cancel.set_error_if_cancelled ();
+                    // Music playlists default to audio-only downloads, including
+                    // video entries. Prefer a saved video, then its saved audio.
+                    if (file == null && job == null && mode == "music" && variant == "video") {
+                        variant = "audio";
+                        continue;
+                    }
                     if (file == null || file.fingerprint == null) break;
                     yield backend.prepare_network (null, cancel);
                     cancel.set_error_if_cancelled ();
@@ -1901,7 +1914,7 @@ namespace Anthology {
             int target = previous ? int.max (0, previous_target) : q.next (natural);
             bool radio = mode == "music" && radio_seed != null;
             bool radio_failed = false;
-            if (target < 0 && !previous && radio && q.tracks.length < 10000) {
+            if (target < 0 && !previous && radio && q.tracks.length < Storage.QueueSnapshot.MAX_ENTRIES) {
                 status_text = _("Finding more songs for radio…"); changed ();
                 string[] excluded = {};
                 foreach (var track in q.tracks) excluded += track.item.id;
@@ -1970,7 +1983,7 @@ namespace Anthology {
                         // A full manual queue can replay the current occurrence
                         // without evicting a song that the user chose to keep.
                         var item = current_item;
-                        if (target < 0 && q.tracks.length >= 10000 && item != null && !(item.id in unavailable_autoplay)) {
+                        if (target < 0 && q.tracks.length >= Storage.QueueSnapshot.MAX_ENTRIES && item != null && !(item.id in unavailable_autoplay)) {
                             bool eligible = false;
                             yield library.run ((r) => { eligible = autoplay_replay_allowed (r, item); }, cancel);
                             if (eligible) { target = q.index (); from_start = true; }

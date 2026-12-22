@@ -165,7 +165,7 @@ namespace Anthology.Storage {
         public string[] append_many (string id, string[] media_ids) throws Error {
             require_local (id);
             int64 first = db.scalar ("SELECT COALESCE(MAX(ordinal)+1,0) FROM playlist_entries WHERE playlist_id=?", {id});
-            if (first + media_ids.length > 100000)
+            if (first + media_ids.length > QueueSnapshot.MAX_ENTRIES)
                 throw new StorageError.INVALID ("Playlist exceeds local entry limit");
             string[] ids = new string[media_ids.length];
             string now = Rules.now ();
@@ -322,7 +322,7 @@ namespace Anthology.Storage {
         }
 
         private void replace (string id, Entry[] desired) throws Error {
-            if (desired.length > 100000) throw new StorageError.INVALID ("Playlist exceeds local entry limit");
+            if (desired.length > QueueSnapshot.MAX_ENTRIES) throw new StorageError.INVALID ("Playlist exceeds local entry limit");
             foreach (var entry in desired) {
                 Rules.text (entry.title);
                 if (entry.media_id == null && !entry.unavailable)
