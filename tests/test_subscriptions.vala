@@ -255,20 +255,31 @@ private async void exercise (Adw.Application app) throws Error {
     window.set_default_size (900, 650); window.content = pane; window.present ();
     yield delay (100);
 
-    // Pending disk work must show a loading state on the first visit, while
-    // GTK and navigation remain responsive on the main thread.
+    // The creator read is already queued when show_following returns. Delay
+    // the subsequent upload read, while an unrelated writer is also busy.
     bool disk_done = false;
-    library.run.begin ((r) => { Thread.usleep (400000); }, null, (source, result) => {
+    var writer_gate = new AsyncQueue<string> ();
+    var reader_gate = new AsyncQueue<string> ();
+    library.run.begin ((r) => { assert (writer_gate.timeout_pop (5000000) != null); }, null, (source, result) => {
         try { library.run.end (result); disk_done = true; }
         catch (Error e) { error ("Delayed library fixture failed (code=%d)", e.code); }
     });
     pane.show_following ();
-    yield delay (50);
-    assert (!disk_done && pane.working);
+    library.run_read.begin ((r) => { assert (reader_gate.timeout_pop (5000000) != null); }, null, "fixture", (source, result) => {
+        try { library.run_read.end (result); }
+        catch (Error e) { error ("Delayed feed fixture failed (code=%d)", e.code); }
+    });
+    for (int i = 0; i < 200 && creator_cards (pane.library_pane).length != 3; i++) yield delay (10);
+    assert (!disk_done && pane.working && creator_cards (pane.library_pane).length == 3);
     assert (find_label (pane, "Loading library…") != null);
     assert (pane.navigation.visible_page.tag == "library" && pane.destination == "following");
+    if (Environment.get_variable ("ANTHOLOGY_UI_SCREENSHOTS") != null) yield delay (500);
+    yield capture (window, "subscriptions-creators-first");
+    reader_gate.push ("continue");
     yield wait_pane (pane);
-    assert (disk_done && pane.library_pane.result_count == 3);
+    assert (!disk_done && pane.library_pane.result_count == 3);
+    writer_gate.push ("continue");
+    while (!disk_done) yield delay (10);
     assert (find_label (pane, "Loading library…") == null);
 
     var page = pane.navigation.visible_page;
@@ -288,15 +299,15 @@ private async void exercise (Adw.Application app) throws Error {
     pane.show_library_category (1); yield wait_pane (pane);
     assert (pane.library_pane.result_count == 1 && find_label (pane, "Liked-only fixture") != null);
     disk_done = false;
-    library.run.begin ((r) => { Thread.usleep (400000); }, null, (source, result) => {
-        try { library.run.end (result); disk_done = true; }
+    library.run_read.begin ((r) => { Thread.usleep (400000); }, null, "fixture", (source, result) => {
+        try { library.run_read.end (result); disk_done = true; }
         catch (Error e) { error ("Delayed category fixture failed (code=%d)", e.code); }
     });
     pane.show_following ();
-    assert (pane.library_pane.result_count == 0);
+    assert (pane.library_pane.result_count == 3);
     yield delay (50);
     assert (!disk_done && find_label (pane, "Liked-only fixture") == null);
-    assert (find_label (pane, "Loading library…") != null);
+    assert (find_label (pane, "Loading library…") == null);
     // Per-channel refresh notifications must not cancel the accepted read.
     for (int i = 0; i < 5; i++) pane.library_pane.invalidate ();
     yield wait_pane (pane);

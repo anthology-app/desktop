@@ -148,6 +148,12 @@ namespace Anthology {
             scroll.vadjustment.value = scroll.vadjustment.lower;
         }
 
+        private void show_local_sections (bool initial) {
+            if (!initial || pressing || closing) return;
+            render (new HomeFeed ());
+            if (count > 0) { rendered = true; states.visible_child_name = "content"; }
+        }
+
         public async void reload (bool fetch = false) {
             if (closing) return;
             if (working) { reload_pending = true; fetch_pending = fetch_pending || fetch; return; }
@@ -161,68 +167,94 @@ namespace Anthology {
                 MediaItem[] history = {};
                 MediaItem[] in_progress = {};
                 MediaItem[] liked = {}, collections = {}, saved = {}, creators = {};
-                yield service.library.run ((r) => {
-                    if (mode == "video") {
+                bool initial = !rendered;
+                if (mode == "video") {
+                    yield service.library.run_read ((r) => {
                         foreach (var media in r.recommendations.continue_watching ()) in_progress += LibraryService.load_item (r, media, mode);
+                    }, null, "home-continue");
+                    if (closing) return;
+                    unfinished = in_progress;
+                    show_local_sections (initial);
+                    yield service.library.run_read ((r) => {
                         foreach (var media in r.recommendations.watch_again ()) history += LibraryService.load_item (r, media, mode);
-                        return;
-                    }
-                    foreach (var entry in r.activity.history (mode, 12)) {
-                        if (r.activity.is_dismissed (entry.media_id, mode)) continue;
-                        var item = LibraryService.load_item (r, r.catalog.get_media (entry.media_id), mode);
-                        bool hidden = false;
-                        foreach (var creator in r.catalog.creators_for_media (entry.media_id))
-                            if (r.activity.is_hidden (creator.id, mode)) hidden = true;
-                        if (!hidden && item.kind == "song" && !item.live) history += item;
-                    }
-                    foreach (var media in r.catalog.likes (mode, 200)) {
-                        if (liked.length >= 50) break;
-                        if (!eligible_song (r, media)) continue;
-                        liked += LibraryService.load_item (r, media, mode);
-                    }
-                    foreach (var entry in r.activity.recent_collections (mode)) {
-                        var item = new MediaItem (entry.identity, entry.kind, entry.title);
-                        item.local_playlist = entry.is_local; item.byline = entry.byline; item.artwork_uri = entry.artwork_uri;
-                        if (entry.is_local) {
-                            item.artwork_uris = r.playlists.artwork_uris (entry.identity);
-                            item.artwork_uri = item.artwork_uris.length > 0 ? item.artwork_uris[0] : null;
+                    }, null, "home-watch-again");
+                    if (closing) return;
+                    recent = history;
+                } else {
+                    yield service.library.run_read ((r) => {
+                        foreach (var entry in r.activity.history (mode, 12)) {
+                            if (r.activity.is_dismissed (entry.media_id, mode)) continue;
+                            var item = LibraryService.load_item (r, r.catalog.get_media (entry.media_id), mode);
+                            bool hidden = false;
+                            foreach (var creator in r.catalog.creators_for_media (entry.media_id))
+                                if (r.activity.is_hidden (creator.id, mode)) hidden = true;
+                            if (!hidden && item.kind == "song" && !item.live) history += item;
                         }
-                        collections += item;
+                    }, null, "home-history");
+                    if (closing) return;
+                    recent = history;
+                    show_local_sections (initial);
+                    yield service.library.run_read ((r) => {
+                        foreach (var media in r.catalog.likes (mode, 200)) {
+                            if (liked.length >= 50) break;
+                            if (!eligible_song (r, media)) continue;
+                            liked += LibraryService.load_item (r, media, mode);
+                        }
+                    }, null, "home-likes");
+                    if (closing) return;
+                    favorites = liked;
+                    show_local_sections (initial);
+                    yield service.library.run_read ((r) => {
+                        foreach (var entry in r.activity.recent_collections (mode)) {
+                            var item = new MediaItem (entry.identity, entry.kind, entry.title);
+                            item.local_playlist = entry.is_local; item.byline = entry.byline; item.artwork_uri = entry.artwork_uri;
+                            if (entry.is_local) {
+                                item.artwork_uris = r.playlists.artwork_uris (entry.identity);
+                                item.artwork_uri = item.artwork_uris.length > 0 ? item.artwork_uris[0] : null;
+                            }
+                            collections += item;
+                        }
+                        foreach (var playlist in r.playlists.page (mode, "", "title", 8)) {
+                            var item = new MediaItem (playlist.id, "playlist", playlist.title); item.local_playlist = true;
+                            item.artwork_uris = r.playlists.artwork_uris (playlist.id);
+                            item.artwork_uri = item.artwork_uris.length > 0 ? item.artwork_uris[0] : null;
+                            saved += item;
+                        }
+                    }, null, "home-collections");
+                    if (closing) return;
+                    recent_collections = collections; saved_collections = saved;
+                    show_local_sections (initial);
+                    yield service.library.run_read ((r) => {
+                        var seen_artists = new HashTable<string, bool> (str_hash, str_equal);
+                        foreach (var artist in r.catalog.follows ("artist")) {
+                            if (creators.length >= 12) break;
+                            if (r.activity.is_hidden (artist.id, mode)) continue;
+                            var item = new MediaItem (artist.service_id, "artist", artist.name); item.artwork_uri = artist.artwork_uri;
+                            creators += item; seen_artists[artist.service_id] = true;
+                        }
+                        foreach (var item in history) foreach (var artist in item.creators) {
+                            if (creators.length >= 12 || seen_artists.contains (artist.id)) continue;
+                            creators += artist; seen_artists[artist.id] = true;
+                        }
+                    }, null, "home-artists");
+                    if (closing) return;
+                    artists = creators;
+                }
+                show_local_sections (initial);
+                if (initial) {
+                    var cached = yield service.local_feed (mode);
+                    if (closing) return;
+                    if (!pressing) {
+                        render (cached);
+                        if (count > 0) { rendered = true; states.visible_child_name = "content"; }
                     }
-                    foreach (var playlist in r.playlists.list (mode)) {
-                        if (saved.length >= 8) break;
-                        var item = new MediaItem (playlist.id, "playlist", playlist.title); item.local_playlist = true;
-                        item.artwork_uris = r.playlists.artwork_uris (playlist.id);
-                        item.artwork_uri = item.artwork_uris.length > 0 ? item.artwork_uris[0] : null;
-                        saved += item;
-                    }
-                    var seen_artists = new HashTable<string, bool> (str_hash, str_equal);
-                    foreach (var artist in r.catalog.follows ("artist")) {
-                        if (creators.length >= 12) break;
-                        if (r.activity.is_hidden (artist.id, mode)) continue;
-                        var item = new MediaItem (artist.service_id, "artist", artist.name); item.artwork_uri = artist.artwork_uri;
-                        creators += item; seen_artists[artist.service_id] = true;
-                    }
-                    foreach (var item in history) foreach (var artist in item.creators) {
-                        if (creators.length >= 12 || seen_artists.contains (artist.id)) continue;
-                        creators += artist; seen_artists[artist.id] = true;
-                    }
-                });
-                recent = history;
-                unfinished = in_progress;
-                favorites = liked; recent_collections = collections; saved_collections = saved; artists = creators;
-                var cached = yield service.local_feed (mode);
-                if (closing) return;
-                if (!rendered) {
-                    render (cached);
-                    if (count > 0) { rendered = true; states.visible_child_name = "content"; }
                 }
                 var feed = yield service.feed (mode, fetch);
                 if (closing) return;
                 if (mode == "video") {
                     // A refreshed channel can supply collaborator IDs missing
                     // from the history snapshot rendered before the request.
-                    yield service.library.run ((r) => {
+                    yield service.library.run_read ((r) => {
                         for (int i = 0; i < recent.length; i++) {
                             var media = r.catalog.find_media (recent[i].id);
                             if (media != null) recent[i] = LibraryService.load_item (r, media, mode);

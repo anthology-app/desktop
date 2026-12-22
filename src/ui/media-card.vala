@@ -394,6 +394,8 @@ namespace Anthology {
         public bool playback_busy { get; set; }
         private Gtk.Button primary;
         private Artwork artwork;
+        private Storage.Library? playlist_library;
+        private Cancellable? cover_lookup;
         private Gtk.Label title_label;
         private Gtk.GestureClick background_click;
         private Gtk.Label? watch_badge;
@@ -712,6 +714,36 @@ namespace Anthology {
             }
             background_click.set_state (Gtk.EventSequenceState.CLAIMED);
             activated ();
+        }
+
+        internal void bind_playlist_artwork (Storage.Library library) {
+            playlist_library = library;
+            artwork.viewport_changed.connect (update_playlist_cover);
+        }
+
+        internal void refresh_playlist_cover () {
+            if (playlist_library != null && artwork.viewport_visible) update_playlist_cover (true);
+        }
+
+        private void update_playlist_cover (bool visible) {
+            cover_lookup?.cancel ();
+            cover_lookup = null;
+            if (!visible) return;
+            cover_lookup = new Cancellable ();
+            load_playlist_cover.begin (cover_lookup);
+        }
+
+        private async void load_playlist_cover (Cancellable token) {
+            string id = item.id;
+            string[] covers = {};
+            try {
+                yield playlist_library.run_read ((r) => {
+                    covers = r.playlists.artwork_uris (id);
+                }, token, "playlist-cover");
+                if (!token.is_cancelled () && id == item.id) artwork.set_uris (covers);
+            } catch (Error e) {
+                if (!(e is IOError.CANCELLED || e is Storage.StorageError.NOT_FOUND)) PlaybackCoordinator.diagnostic (e);
+            }
         }
 
         public async void load_creator_artwork (RecommendationService service) {
@@ -1178,7 +1210,7 @@ namespace Anthology {
                 }
                 Storage.WatchState[] states = {};
                 try {
-                    if (ids.length > 0) yield activity_library.run ((r) => {
+                    if (ids.length > 0) yield activity_library.run_read ((r) => {
                         foreach (string id in ids) states += r.activity.watch_state (id, activity_mode);
                     });
                     if (get_mapped () && serial == generation)

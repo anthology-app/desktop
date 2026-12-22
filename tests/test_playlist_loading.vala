@@ -272,6 +272,34 @@ private async void exercise () throws Error {
     assert (!visible_text (local_page, "Imported fixture song") && !indicator (local_page).loading);
     assert (!button (local_page, "Try Again").visible);
 
+    // The first page stays bounded, but Play and Shuffle must still cover
+    // every occurrence. A filter must also reach beyond the visible page.
+    yield library.run ((r) => {
+        var song = r.catalog.save_media ("aaaaaaaaaaa", "song", "Repeated song", 180);
+        var last = r.catalog.save_media ("bbbbbbbbbbb", "song", "Last unique song", 180);
+        string[] ids = {};
+        for (int i = 0; i < 205; i++) ids += song.id;
+        ids += last.id;
+        r.playlists.append_many (local.id, ids);
+    });
+    service.playlist_changed ("music", local.id);
+    yield wait_local (pane);
+    var list = find_type (local_page, typeof (Gtk.ListView)) as Gtk.ListView;
+    assert (list != null && list.model.get_n_items () == 100);
+    int played = 0;
+    pane.play_collection_requested.connect ((items, shuffle, origin) => {
+        assert (items.length == 206 && items[205].id == "bbbbbbbbbbb" && origin.id == local.id);
+        assert (shuffle == (played == 1));
+        played++;
+    });
+    button (local_page, "Play").clicked (); yield wait_local (pane);
+    assert (played == 1);
+    var search = find_type (local_page, typeof (Gtk.SearchEntry)) as Gtk.SearchEntry;
+    search.text = "Last unique"; yield delay (250); yield wait_local (pane);
+    assert (list.model.get_n_items () == 1 && visible_text (local_page, "Last unique song"));
+    button (local_page, "Shuffle").clicked (); yield wait_local (pane);
+    assert (played == 2);
+
     navigation.pop (); yield delay (30);
     provider.hold = true;
     var closing = yield create_playlist (library, "Closing fixture playlist", "PLclosing");

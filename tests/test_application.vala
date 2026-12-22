@@ -575,7 +575,11 @@ private async void delay (uint milliseconds = 350) {
 private async void wait_fullscreen (Gtk.Window window, bool fullscreen, int restored_width = 0) {
     // Wayland configures the toplevel asynchronously, including its restored size.
     for (int i = 0; i < 200; i++) {
-        if (window.fullscreened == fullscreen && (restored_width == 0 || window.get_width () == restored_width)) return;
+        // The compositor can confirm fullscreen while libadwaita is still
+        // showing the old breakpoint snapshot. Navigation updates on remap.
+        var adaptive = window as Adw.ApplicationWindow;
+        if (window.fullscreened == fullscreen && (restored_width == 0 || window.get_width () == restored_width) &&
+            (adaptive == null || adaptive.content == null || adaptive.content.get_mapped ())) return;
         yield delay (10);
     }
     Test.message ("Fullscreen state %s, width %d, expected %s and width %d",

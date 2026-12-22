@@ -197,6 +197,7 @@ private async void lazy_verification () throws Error {
     var cache = new MusicCache (root);
     reset_counters ();
     yield cache.prepare (); assert (cache.available);
+    assert ((yield cache.songs (false)).length == 3);
     assert ((yield cache.songs ()).length == 3 && (yield cache.songs ()).length == 3);
     string uri = yield cache.local_uri ("aaaaaaaaaaa"); assert (uri != null);
     string unread = yield cache.local_uri ("bbbbbbbbbbb"); assert (unread != null);

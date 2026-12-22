@@ -441,7 +441,6 @@ namespace Anthology {
                 item.local_playlist = pin.kind == "playlist";
                 show_content_page ("browse");
                 var pane = active_pane ();
-                pane.show_library_category (item.local_playlist ? 3 : 0);
                 pane.show_item (item);
             });
             navigation.unpin_requested.connect ((pin) => {

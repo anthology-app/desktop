@@ -107,7 +107,7 @@ namespace Anthology {
                 HomeCard[] cards = {};
                 bool follow_failed = false;
                 bool using_subscriptions = subscriptions != null;
-                yield library.run ((r) => {
+                yield library.run_read ((r) => {
                     if (using_subscriptions) follow_failed = r.state.followed_refresh_failed (mode);
                     foreach (var suggestion in r.recommendations.rank (mode, excluded, 30, true)) {
                         var card = new HomeCard (LibraryService.load_item (r, suggestion.media, mode), suggestion.reason);

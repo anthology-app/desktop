@@ -144,26 +144,36 @@ namespace Anthology {
                 string[] durable = {};
                 foreach (var state in progress.get_values ()) if (state.durable) durable += state.creator.id;
                 var retained = new HashTable<string, bool> (str_hash, str_equal);
-                yield library.run ((r) => {
+                // The initial recent page already has the SQL ordering. Only a
+                // detached session or creator sort needs the full merge.
+                bool first_window = session.size () == 0 && sort != "creator" && offset == 0;
+                // Checking a persisted prefix also expires invalid groups and
+                // touches its LRU timestamp. Keep that part on the writer.
+                if (durable.length > 0) yield library.run ((r) => {
                     foreach (string id in durable) if (r.state.subscription_cursor (id) != null) retained[id] = true;
-                    foreach (var creator in r.catalog.follows ("channel")) {
-                        string? follow = r.catalog.follow_identity (creator.id);
-                        if (follow != null) memberships[creator.id] = follow;
-                    }
-                    // All source rows are bounded by the configured metadata
-                    // budget. Sort the merged set before slicing, including
-                    // legacy creator credits which have no saved byline.
-                    int wanted = r.state.cache_limit ();
+                }, scope.token);
+                yield library.run_read ((r) => {
+                    memberships = r.catalog.channel_memberships ();
+                    var ownership = r.catalog.upload_owners ();
+                    // Legacy relative dates are reconstructed after the SQL
+                    // query and may sort ahead of rows with absolute dates.
+                    if (first_window && sort == "recent" && r.catalog.has_relative_uploads ()) first_window = false;
+                    int wanted = first_window ? int.min (limit, r.state.cache_limit ()) : r.state.cache_limit ();
                     for (int loaded = 0; loaded < wanted; loaded += 500) {
                         scope.token.set_error_if_cancelled ();
                         int count = int.min (500, wanted - loaded);
                         var cached = r.catalog.library_page ("video", "following", query, sort, count, loaded);
+                        string[] ids = {};
+                        foreach (var media in cached) ids += media.id;
+                        var links = r.catalog.page_creators (ids);
                         foreach (var media in cached) {
-                            var item = LibraryService.load_item (r, media, "video"); items[item.id] = item;
+                            var item = LibraryService.from_creators (media, "video",
+                                links.contains (media.id) ? links[media.id].data : new Storage.Creator[0]);
+                            items[item.id] = item;
                             var sources = new GenericArray<SubscriptionRow> ();
-                            foreach (var creator in r.catalog.subscription_sources (media.id)) {
-                                string? follow = memberships[creator.id];
-                                if (follow != null) sources.add (new SubscriptionRow (creator.id, follow, item));
+                            if (ownership.contains (media.id)) foreach (string owner in ownership[media.id]) {
+                                string? follow = memberships[owner];
+                                if (follow != null) sources.add (new SubscriptionRow (owner, follow, item));
                             }
                             owners[item.id] = sources;
                         }

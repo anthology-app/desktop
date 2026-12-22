@@ -592,7 +592,7 @@ namespace Anthology {
             requests++;
             try {
                 Storage.WatchState? state = null;
-                yield service.library.run ((r) => { state = r.activity.watch_state (item.id, source.section); }, cancel);
+                yield service.library.run_read ((r) => { state = r.activity.watch_state (item.id, source.section); }, cancel);
                 if (closing || serial != generation || history_menu == null) return;
                 history_menu.remove_all ();
                 history_menu.append (state.completed ? _("Mark Unwatched") : _("Mark Watched"),

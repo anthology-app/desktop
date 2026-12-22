@@ -61,6 +61,18 @@ namespace Anthology {
         private uint older_check;
         private uint anchor_tick;
         private uint64 scroll_input_generation;
+        private class SavedView : Object {
+            public VirtualMediaView rows;
+            public VirtualMediaView? creators;
+            public string query;
+            public string sort;
+            public int offset;
+            public bool more;
+            public double top;
+            public double left;
+        }
+
+        private SavedView?[] saved_views = new SavedView?[4];
         private VirtualMediaView? results;
         private VirtualMediaView? creator_results;
         private Gtk.ScrolledWindow creator_scroll;
@@ -79,7 +91,11 @@ namespace Anthology {
         private DetailHeader? playlist_header;
         private Gtk.Button? playlist_play;
         private Gtk.Button? playlist_shuffle;
-        private MediaItem[] playlist_items = {};
+        private int playlist_offset;
+        private int64 playlist_revision;
+        private bool playlist_more;
+        private bool playlist_reading;
+        private string playlist_filter = "";
         private Gtk.Label status;
         private Gtk.Box playlist_actions;
         private Gtk.Button refresh;
@@ -98,12 +114,14 @@ namespace Anthology {
         private string rendered_sort = "";
         private int requests;
         private ulong history_handler;
+        private ulong availability_handler;
         private uint64 generation;
         private bool closing;
         private string? selected_playlist;
         private VirtualMediaView? entry_rows;
         private Gtk.SearchEntry? playlist_search;
         private uint64 playlist_generation;
+        private Cancellable play_cancel = new Cancellable ();
         private Cancellable playlist_cancel = new Cancellable ();
         private bool changing_sort;
         public uint result_count { get { return results == null ? 0 : results.count; } }
@@ -218,26 +236,43 @@ namespace Anthology {
             scroll.add_controller (scroll_keys);
             scroll.vadjustment.value_changed.connect (load_next_page);
             scroll.vadjustment.changed.connect (load_next_page);
-            history_handler = service.library.history_changed.connect (() => { invalidate_playlist (); invalidate (); });
+            availability_handler = service.library.availability_changed.connect ((items) => {
+                if (closing) return;
+                for (uint i = 0; i < 3; i++)
+                    if (saved_views[i] != null && affected_rows (saved_views[i].rows, items)) evict (i);
+                if (category < 3 && (query_loading || affected_rows (results, items))) invalidate ();
+                if (playlist_reading || affected_rows (entry_rows, items)) invalidate_playlist ();
+            });
+            history_handler = service.library.history_changed.connect (() => {
+                evict (2);
+                evict (3);
+                if (category == 2) invalidate ();
+                if (category == 3 && results != null) results.refresh_playlist_covers ();
+            });
             navigation_handler = navigation.popped.connect ((page) => {
                 if (page == playlist_page) {
                     if (entry_rows != null) entry_rows.stop ();
                     if (playlist_loading != null) playlist_loading.loading = false;
-                    playlist_cancel.cancel (); playlist_generation++;
+                    playlist_cancel.cancel (); play_cancel.cancel (); playlist_generation++;
                     playlist_search = null; selected_playlist = null; entry_rows = null;
                     playlist_status = null; playlist_loading = null; playlist_retry = null;
                     playlist_page = null; playlist_header = null;
-                    playlist_play = null; playlist_shuffle = null; playlist_items = {};
+                    playlist_play = null; playlist_shuffle = null; playlist_more = playlist_reading = false;
                     undo_banner = null; removed_entry = null; removed_playlist = null;
                 }
             });
             service_handler = service.changed.connect (() => {
                 if (closing) return;
-                invalidate_playlist ();
-                invalidate ();
+                if (service.change_mode != null && service.change_mode != mode) return;
+                int affected = service.change_category;
+                if (affected < 0) clear_saved_views ();
+                else evict ((uint) affected);
+                if (affected < 0 || (affected == 3 && selected_playlist == service.change_playlist)) invalidate_playlist ();
+                if (affected < 0 || category == affected) invalidate ();
             });
             playlist_handler = service.playlist_changed.connect ((section, id) => {
                 if (closing || mode != section) return;
+                evict (3);
                 if (selected_playlist == id) invalidate_playlist ();
                 if (category == 3) invalidate ();
             });
@@ -245,6 +280,15 @@ namespace Anthology {
                 if (closing || id != selected_playlist) return;
                 invalidate_playlist ();
             });
+        }
+
+        private bool affected_rows (VirtualMediaView? view, HashTable<string, bool> items) {
+            if (view == null) return false;
+            for (uint i = 0; i < view.count; i++) {
+                var row = (LibraryResult) view.model.get_item (i);
+                if (items.contains (mode + ":" + row.item.id)) return true;
+            }
+            return false;
         }
 
         private void invalidate_playlist () {
@@ -282,12 +326,48 @@ namespace Anthology {
             apply_filter ();
         }
 
+        private void evict (uint index) {
+            if (index >= saved_views.length || saved_views[index] == null) return;
+            var saved = saved_views[index];
+            saved_views[index] = null;
+            saved.rows.stop ();
+            if (saved.creators != null) saved.creators.stop ();
+        }
+
+        private void clear_saved_views () {
+            for (uint i = 0; i < saved_views.length; i++) evict (i);
+        }
+
+        private void save_view () {
+            // Retain at most one bounded model per category. The audio cache
+            // has its own inventory and must reflect evictions immediately.
+            if (category >= saved_views.length || results == null || results.count == 0 ||
+                results.count > 500 || dirty || category != rendered_category ||
+                (creator_results != null && creator_results.count > 1000)) return;
+            evict (category);
+            var saved = new SavedView ();
+            saved.rows = results;
+            saved.creators = creator_results;
+            saved.query = rendered_query;
+            saved.sort = rendered_sort;
+            saved.offset = page_offset;
+            saved.more = page_more;
+            saved.top = scroll.vadjustment.value;
+            saved.left = creator_scroll.hadjustment.value;
+            saved_views[category] = saved;
+            results = creator_results = null;
+            scroll.child = creator_scroll.child = null;
+        }
+
         public void show_category (uint index = 0) {
             if (index > 4 || (index == 4 && mode != "music")) return;
             if (category != index || local_search.text != "") cancel_older_load ();
-            bool retain = category == index && results != null;
+            bool switching = category != index;
+            if (switching) save_view ();
+            var saved = switching && index < saved_views.length ? saved_views[index] : null;
+            bool retain = !switching && results != null;
             category = index;
-            local_search.text = "";
+            local_search.text = saved != null ? saved.query : "";
             cache_description.visible = category == 4;
             update_older_footer ();
             string[] placeholders = {
@@ -302,6 +382,35 @@ namespace Anthology {
             local_sort.model = new Gtk.StringList (index == 3 ? new string[] {_("Recent first"), _("Title A–Z")} :
                 new string[] {_("Recent first"), _("Title A–Z"), _("Creator A–Z")});
             local_sort.selected = index == 3 && previous_sort > 1 ? 0 : previous_sort;
+            if (saved != null) {
+                if (results != null) results.stop ();
+                if (creator_results != null) creator_results.stop ();
+                saved_views[index] = null;
+                results = saved.rows;
+                creator_results = saved.creators;
+                rendered_category = category;
+                rendered_query = saved.query;
+                rendered_sort = saved.sort;
+                local_sort.selected = saved.sort == "creator" ? 2 : saved.sort == "title" ? 1 : 0;
+                page_offset = saved.offset;
+                page_more = saved.more;
+                scroll.child = results.widget;
+                creator_scroll.child = creator_results != null ? creator_results.widget : null;
+                creator_scroll.visible = creator_results != null;
+                update_creator_controls ();
+                retain = true;
+                var restored = results;
+                uint64 input = scroll_input_generation;
+                int frames = 0;
+                add_tick_callback (() => {
+                    if (!closing && results == restored && input == scroll_input_generation) {
+                        if (++frames < 2) return Source.CONTINUE;
+                        scroll.vadjustment.value = saved.top;
+                        creator_scroll.hadjustment.value = saved.left;
+                    }
+                    return Source.REMOVE;
+                });
+            }
             changing_sort = false;
             category_changed (index);
             reload.begin (false, retain);
@@ -522,10 +631,36 @@ namespace Anthology {
             try {
                 MediaItem[] cached = {};
                 MediaItem[] subscription_items = {};
-                if (selected == 4 && music_cache != null) cached = yield music_cache.songs ();
+                if (selected == 0 && !more) {
+                    yield service.library.run_read ((r) => {
+                        var creators = r.catalog.follows (mode == "music" ? "artist" : "channel");
+                        followed_any = creators.length > 0;
+                        string folded = Storage.SearchRepository.fold (query);
+                        foreach (var creator in creators) {
+                            if (folded != "" && !Storage.SearchRepository.fold (creator.name).contains (folded)) continue;
+                            var item = new MediaItem (creator.service_id, creator.kind, creator.name); item.artwork_uri = creator.artwork_uri;
+                            var result = new LibraryResult (item); result.creator = creator; followed += result;
+                        }
+                    }, token, "library-creators");
+                    if (closing || serial != generation) return;
+                    has_subscriptions = followed_any;
+                    if (followed.length > 0) {
+                        if (creator_results == null) {
+                            creator_results = new VirtualMediaView (service.library, mode, false, true);
+                            creator_results.card_bound.connect ((card, result) => { configure_card (card, result, selected); });
+                        }
+                        creator_results.reconcile (followed);
+                        creator_scroll.child = creator_results.widget; creator_scroll.visible = true;
+                        creator_scroll.hadjustment.value = retain ? previous_creator_scroll : 0; update_creator_controls ();
+                    } else {
+                        if (creator_results != null) creator_results.stop ();
+                        creator_results = null; creator_scroll.child = null; creator_scroll.visible = false; creator_controls.visible = false;
+                    }
+                }
+                if (selected == 4 && music_cache != null) cached = yield music_cache.songs (false);
                 if (selected == 0 && subscriptions != null)
                     subscription_items = yield subscriptions.page (query, sort, limit, offset, token);
-                yield service.library.run ((r) => {
+                yield service.library.run_read ((r) => {
                     if (selected == 4) {
                         cached = sort_cached (cached, query, sort);
                         for (int i = offset; i < int.min (cached.length, offset + limit); i++) {
@@ -541,8 +676,6 @@ namespace Anthology {
                             foreach (var playlist in playlists) {
                                 var item = new MediaItem (playlist.id, "playlist", playlist.title);
                                 item.local_playlist = true;
-                                item.artwork_uris = r.playlists.artwork_uris (playlist.id);
-                                item.artwork_uri = item.artwork_uris.length > 0 ? item.artwork_uris[0] : null;
                                 var result = new LibraryResult (item, playlist.is_mirror ?
                                     (playlist.refresh_state == "never" ? _("Loading playlist…") : _("Saved YouTube playlist · read-only")) : _("Local Playlist"));
                                 result.playlist = playlist; page += result;
@@ -550,21 +683,17 @@ namespace Anthology {
                             if (playlists.length < int.min (PAGE_SIZE, limit - loaded)) break;
                         }
                     } else {
-                        if (selected == 0 && !more) {
-                            var creators = r.catalog.follows (mode == "music" ? "artist" : "channel");
-                            followed_any = creators.length > 0;
-                            string folded = Storage.SearchRepository.fold (query);
-                            foreach (var creator in creators) {
-                                if (folded != "" && !Storage.SearchRepository.fold (creator.name).contains (folded)) continue;
-                                var item = new MediaItem (creator.service_id, creator.kind, creator.name); item.artwork_uri = creator.artwork_uri;
-                                var result = new LibraryResult (item); result.creator = creator; followed += result;
-                            }
-                        }
                         int quality = int.parse (r.state.setting ("playback_height"));
                         if (selected == 0 && subscriptions != null) {
-                            foreach (var item in subscription_items) {
-                                var media = r.catalog.find_media (item.id);
-                                page += new LibraryResult (item, media != null && r.downloads.suitable_file (media.id, "video", quality) != null ? _("Available offline") : "");
+                            for (int start = 0; start < subscription_items.length; start += PAGE_SIZE) {
+                                int end = int.min (start + PAGE_SIZE, subscription_items.length);
+                                string[] ids = {};
+                                for (int i = start; i < end; i++) ids += subscription_items[i].id;
+                                var available = r.downloads.available_media (ids, "video", quality, true);
+                                for (int i = start; i < end; i++) {
+                                    var item = subscription_items[i];
+                                    page += new LibraryResult (item, available.contains (item.id) ? _("Available offline") : "");
+                                }
                             }
                             page_length = subscription_items.length;
                             return;
@@ -573,14 +702,20 @@ namespace Anthology {
                             token.set_error_if_cancelled ();
                             var media = r.catalog.library_page (mode, new string[] {"following", "likes", "history"}[selected], query, sort, int.min (PAGE_SIZE, limit - loaded), offset + loaded);
                             page_length += media.length;
-                            foreach (var item in media) page += new LibraryResult (LibraryService.load_item (r, item, mode),
-                                r.downloads.suitable_file (item.id, mode == "music" ? "audio" : "video", mode == "music" ? 0 : quality) == null ? "" : _("Available offline"));
+                            string[] ids = {};
+                            foreach (var item in media) ids += item.id;
+                            var links = r.catalog.page_creators (ids);
+                            var available = r.downloads.available_media (ids, mode == "music" ? "audio" : "video", mode == "music" ? 0 : quality);
+                            foreach (var item in media) {
+                                var loaded_item = LibraryService.from_creators (item, mode,
+                                    links.contains (item.id) ? links[item.id].data : new Storage.Creator[0]);
+                                page += new LibraryResult (loaded_item, available.contains (item.id) ? _("Available offline") : "");
+                            }
                             if (media.length < int.min (PAGE_SIZE, limit - loaded)) break;
                         }
                     }
                 }, token);
                 if (closing || serial != generation) return;
-                if (selected == 0 && !more) has_subscriptions = followed_any;
                 rendered_category = selected; rendered_query = query; rendered_sort = sort;
                 cached_items = selected == 4 ? cached : new MediaItem[0];
                 cached_actions.visible = selected == 4 && cached_items.length > 0;
@@ -588,18 +723,6 @@ namespace Anthology {
                 page_offset = offset + page_length;
                 page_more = page_length == limit && (selected != 4 || page_offset < cached_items.length);
                 if (!more) {
-                    if (selected == 0 && followed.length > 0) {
-                        if (creator_results == null) {
-                            creator_results = new VirtualMediaView (service.library, mode, false, true);
-                            creator_results.card_bound.connect ((card, result) => { configure_card (card, result, selected); });
-                        }
-                        creator_results.reconcile (followed);
-                        creator_scroll.child = creator_results.widget; creator_scroll.visible = true;
-                        creator_scroll.hadjustment.value = retain ? previous_creator_scroll : 0; update_creator_controls ();
-                    } else {
-                        if (creator_results != null) creator_results.stop ();
-                        creator_results = null; creator_scroll.child = null; creator_scroll.visible = false; creator_controls.visible = false;
-                    }
                     if (!retain || results == null) {
                         if (results != null) results.stop ();
                         results = new VirtualMediaView (service.library, mode, mode == "music" && selected != 3);
@@ -608,7 +731,7 @@ namespace Anthology {
                     results.reconcile (page);
                     if (scroll.child != results.widget) scroll.child = results.widget;
                     if (!retain) scroll.vadjustment.value = 0;
-                    else if (!subscription_view || previous_input == scroll_input_generation) {
+                    else if (previous_input == scroll_input_generation) {
                         scroll.vadjustment.value = previous_scroll;
                         if (subscription_view) restore_scroll_anchor (anchor, serial, previous_input);
                     }
@@ -649,6 +772,9 @@ namespace Anthology {
                     scroll.child = empty;
                 }
                 status.label = "";
+                // Missing blocks emit changed(), reconciling the visible list.
+                if (selected == 4 && music_cache != null && !more && !retain)
+                    verify_inventory.begin (music_cache);
             } catch (Error e) { if (serial == generation && !(e is IOError.CANCELLED)) report (e); }
             finally {
                 requests--;
@@ -660,6 +786,13 @@ namespace Anthology {
                 }
                 if (!closing) update_older_footer ();
             }
+        }
+
+        private async void verify_inventory (MusicCache cache) {
+            requests++;
+            try { yield cache.songs (); }
+            catch (Error e) { PlaybackCoordinator.diagnostic (e); }
+            finally { requests--; }
         }
 
         private void configure_card (MediaCard card, LibraryResult result, uint selected) {
@@ -677,7 +810,10 @@ namespace Anthology {
             card.collection_action_requested.connect ((collection, action) => { collection_action_requested (collection, action); });
             card.watch_state_requested.connect ((action) => { watch_state_requested (item, action); });
             card.message.connect ((text) => { message (text); });
-            if (result.playlist != null) bind_saved_playlist_actions (card, result.playlist);
+            if (result.playlist != null) {
+                card.bind_playlist_artwork (service.library);
+                bind_saved_playlist_actions (card, result.playlist);
+            }
             if (result.creator != null) card.bind_creator_follow (service);
             if (result.playlist != null || result.creator != null) {
                 var group = new SimpleActionGroup ();
@@ -770,7 +906,7 @@ namespace Anthology {
             requests++;
             try {
                 MediaItem[] items = {};
-                yield service.library.run ((r) => {
+                yield service.library.run_read ((r) => {
                     foreach (var entry in r.playlists.entries (origin.id)) {
                         if (entry.media_id == null || entry.unavailable) continue;
                         var item = LibraryService.load_item (r, r.catalog.get_media (entry.media_id), mode);
@@ -780,7 +916,7 @@ namespace Anthology {
                 if (closing || playback_busy) return;
                 if (items.length == 0 && origin.local_playlist) {
                     Storage.Playlist? saved = null;
-                    yield service.library.run ((r) => { saved = r.playlists.get_playlist (origin.id); }, cancel);
+                    yield service.library.run_read ((r) => { saved = r.playlists.get_playlist (origin.id); }, cancel);
                     if (closing) return;
                     if (saved.is_mirror && (saved.refresh_state == "never" || service.playlist_refreshing (saved.id))) {
                         show_playlist (saved);
@@ -812,7 +948,7 @@ namespace Anthology {
                 }
                 status.label = _("Playlist saved. Refreshing…");
                 message (status.label);
-                service.changed ();
+                service.playlist_changed (mode, saved.id);
                 service.refresh_playlist.begin (saved.id, true);
             } catch (Error e) { report (e); }
             finally { requests--; }
@@ -824,23 +960,62 @@ namespace Anthology {
             requests++;
             try {
                 Storage.Playlist? playlist = null;
-                yield service.library.run ((r) => { playlist = r.playlists.get_playlist (id); }, cancel);
+                yield service.library.run_read ((r) => { playlist = r.playlists.get_playlist (id); }, cancel);
                 if (!closing && navigation.visible_page == origin) show_playlist (playlist);
             } catch (Error e) { if (!closing) message (_("Could not open playlist")); PlaybackCoordinator.diagnostic (e); }
             finally { requests--; }
         }
 
-        private void play_playlist (Storage.Playlist playlist, bool shuffle) {
-            var origin = new MediaItem (playlist.id, "playlist", playlist_header.title);
-            origin.local_playlist = true;
-            if (playlist_items.length > 0) origin.artwork_uri = playlist_items[0].display_artwork_uri;
-            play_collection_requested (playlist_items, shuffle, origin);
+        // A view page never limits Play or Shuffle. Materialize the whole
+        // collection only on explicit activation, in cancellable read batches.
+        private async void play_playlist (Storage.Playlist playlist, bool shuffle) {
+            play_cancel.cancel (); play_cancel = new Cancellable ();
+            var token = play_cancel;
+            var items = new GenericArray<MediaItem> ();
+            int64 revision = playlist_revision;
+            requests++;
+            playlist_play.sensitive = playlist_shuffle.sensitive = false;
+            try {
+                bool complete = !playlist_more && !playlist_reading && playlist_filter == "" && entry_rows != null;
+                if (complete) {
+                    for (uint i = 0; i < entry_rows.count; i++)
+                        items.add (((LibraryResult) entry_rows.model.get_item (i)).item);
+                }
+                for (int offset = 0; !complete; offset += PAGE_SIZE) {
+                    int count = 0;
+                    yield service.library.run_read ((r) => {
+                        if (r.playlists.get_playlist (playlist.id).revision != revision)
+                            throw new IOError.CANCELLED ("Playlist changed");
+                        var entries = r.playlists.entry_page (playlist.id, PAGE_SIZE, offset);
+                        count = entries.length;
+                        foreach (var entry in entries) {
+                            if (entry.media_id == null || entry.unavailable) continue;
+                            var item = LibraryService.load_item (r, r.catalog.get_media (entry.media_id), mode);
+                            if (item.playable) items.add (item);
+                        }
+                    }, token, "playlist-play");
+                    if (count < PAGE_SIZE) break;
+                }
+                if (closing || token.is_cancelled () || items.length == 0) return;
+                var origin = new MediaItem (playlist.id, "playlist", playlist_header.title);
+                origin.local_playlist = true;
+                origin.artwork_uri = items[0].display_artwork_uri;
+                play_collection_requested (items.data, shuffle, origin);
+            } catch (Error e) {
+                if (!(e is IOError.CANCELLED)) report (e);
+            } finally {
+                if (!closing && !token.is_cancelled () && playlist_play != null)
+                    playlist_play.sensitive = playlist_shuffle.sensitive = true;
+                requests--;
+            }
         }
 
         public void show_playlist (Storage.Playlist playlist) {
             if (closing) return;
             if (playlist_loading != null) playlist_loading.loading = false;
-            selected_playlist = playlist.id; playlist_items = {}; removed_entry = null; removed_playlist = null;
+            play_cancel.cancel ();
+            playlist_offset = 0; playlist_filter = "";
+            selected_playlist = playlist.id; playlist_more = false; removed_entry = null; removed_playlist = null;
             var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 12);
             box.margin_bottom = 18;
             var hero = new DetailHeader (true);
@@ -860,12 +1035,12 @@ namespace Anthology {
             playlist_play = BrowsePane.labeled_button (_("Play"), "media-playback-start-symbolic");
             playlist_play.add_css_class ("suggested-action");
             playlist_play.sensitive = false;
-            playlist_play.clicked.connect (() => { play_playlist (playlist, false); }); hero.add_action (playlist_play);
+            playlist_play.clicked.connect (() => { play_playlist.begin (playlist, false); }); hero.add_action (playlist_play);
             playlist_shuffle = BrowsePane.labeled_button (_("Shuffle"), "media-playlist-shuffle-symbolic");
             playlist_shuffle.tooltip_text = _("Shuffle Playlist");
             playlist_shuffle.update_property (Gtk.AccessibleProperty.LABEL, _("Shuffle Playlist"), -1);
             playlist_shuffle.sensitive = false;
-            playlist_shuffle.clicked.connect (() => { play_playlist (playlist, true); }); hero.add_action (playlist_shuffle);
+            playlist_shuffle.clicked.connect (() => { play_playlist.begin (playlist, true); }); hero.add_action (playlist_shuffle);
             var menu = BrowsePane.menu_button ("view-more-symbolic", _("Playlist Actions"));
             var popover = new Gtk.Popover ();
             var actions = new Gtk.Box (Gtk.Orientation.VERTICAL, 4);
@@ -929,6 +1104,11 @@ namespace Anthology {
             box.append (description);
             var scroll = new Gtk.ScrolledWindow ();
             scroll.vexpand = true; scroll.hscrollbar_policy = Gtk.PolicyType.NEVER; scroll.child = entries.widget;
+            scroll.vadjustment.value_changed.connect (() => {
+                var adjustment = scroll.vadjustment;
+                if (playlist_more && !playlist_reading && adjustment.upper - adjustment.value - adjustment.page_size < 320)
+                    load_playlist.begin (playlist.id, entries, description, true);
+            });
             box.append (scroll);
             playlist_page = new Adw.NavigationPage (box, playlist.title);
             playlist_page.map.connect (() => {
@@ -939,7 +1119,7 @@ namespace Anthology {
             if (playlist.is_mirror && playlist.refresh_state == "never") service.refresh_playlist.begin (playlist.id);
         }
 
-        public async void load_playlist (string id, VirtualMediaView destination, Gtk.Label description) {
+        public async void load_playlist (string id, VirtualMediaView destination, Gtk.Label description, bool more = false) {
             if (closing || selected_playlist != id || entry_rows != destination || playlist_status != description) return;
             requests++;
             uint64 serial = ++playlist_generation;
@@ -949,34 +1129,56 @@ namespace Anthology {
             if (playlist_loading != null) playlist_loading.loading = true;
             string query = playlist_search == null ? "" : Storage.SearchRepository.fold (playlist_search.text.strip ());
             Storage.Playlist? playlist = null;
-            Storage.Entry[] entries = {};
-            MediaItem[] items = {};
-            bool[] offline = {};
+            playlist_reading = true;
+            int offset = more ? playlist_offset : 0;
+            int target = more || playlist_filter != query ? PAGE_SIZE : int.max (PAGE_SIZE, (int) destination.count);
+            int total = 0;
+            int playable = 0;
             string[] covers = {};
+            LibraryResult[] desired = {};
             try {
-                yield service.library.run ((r) => {
+                yield service.library.run_read ((r) => {
                     playlist = r.playlists.get_playlist (id);
-                    covers = r.playlists.artwork_uris (id);
-                    entries = r.playlists.entries (id);
+                    total = r.playlists.entry_count (id, false);
+                    playable = r.playlists.entry_count (id, true);
+                    if (!more) covers = r.playlists.artwork_uris (id);
                     int quality = int.parse (r.state.setting ("playback_height"));
-                    foreach (var entry in entries) {
+                    while (offset < total && desired.length < target) {
                         token.set_error_if_cancelled ();
-                        items += entry.media_id == null || entry.unavailable ?
-                            new MediaItem ("unavailable", "unavailable", entry.title == "" ? _("Unavailable item") : entry.title) :
-                            LibraryService.load_item (r, r.catalog.get_media (entry.media_id), mode);
-                        offline += entry.media_id != null && !entry.unavailable &&
-                            r.downloads.suitable_file (entry.media_id, mode == "music" ? "audio" : "video", mode == "music" ? 0 : quality) != null;
+                        var entries = r.playlists.entry_page (id, PAGE_SIZE, offset);
+                        if (entries.length == 0) break;
+                        string[] ids = {};
+                        foreach (var entry in entries)
+                            if (entry.media_id != null && !entry.unavailable) ids += entry.media_id;
+                        var links = r.catalog.page_creators (ids);
+                        var available = r.downloads.available_media (ids, mode == "music" ? "audio" : "video", mode == "music" ? 0 : quality);
+                        foreach (var entry in entries) {
+                            int position = offset++;
+                            if (entry.media_id == null || entry.unavailable) continue;
+                            var item = LibraryService.from_creators (r.catalog.get_media (entry.media_id), mode,
+                                links.contains (entry.media_id) ? links[entry.media_id].data : new Storage.Creator[0]);
+                            if (!item.playable || !matches (item, query)) continue;
+                            var result = new LibraryResult (item, available.contains (entry.media_id) ? _("Available offline") : "");
+                            result.entry = entry; result.position = position; result.total = total;
+                            desired += result;
+                            if (desired.length == target) break;
+                        }
                     }
-                }, token);
+                }, token, "playlist-page");
                 if (closing || selected_playlist != id || serial != playlist_generation ||
                     entry_rows != destination || playlist_status != description) return;
-                LibraryResult[] desired = {};
-                if (playlist_page != null && selected_playlist == id) {
+                if (more && playlist_revision != playlist.revision) {
+                    load_playlist.begin (id, destination, description);
+                    return;
+                }
+                playlist_revision = playlist.revision;
+                playlist_offset = offset;
+                playlist_more = offset < total;
+                playlist_filter = query;
+                if (!more && playlist_page != null && selected_playlist == id) {
                     playlist_page.title = playlist.title;
-                    playlist_items = {};
-                    foreach (var item in items) if (item.playable) playlist_items += item;
-                    if (playlist_play != null) playlist_play.sensitive = playlist_items.length > 0;
-                    if (playlist_shuffle != null) playlist_shuffle.sensitive = playlist_items.length > 0;
+                    if (playlist_play != null) playlist_play.sensitive = playable > 0;
+                    if (playlist_shuffle != null) playlist_shuffle.sensitive = playable > 0;
                     if (playlist_header != null) {
                         var cover = new MediaItem (playlist.id, "playlist", playlist.title);
                         cover.local_playlist = true; cover.artwork_uris = covers;
@@ -990,7 +1192,7 @@ namespace Anthology {
                     playlist_loading.loading = refreshing;
                 }
                 if (playlist_retry != null) playlist_retry.visible = playlist.is_mirror && !refreshing && playlist.refresh_state != "ok";
-                uint track_count = playlist_items.length;
+                uint track_count = playable;
                 string summary = ngettext ("%u track", "%u tracks", track_count).printf (track_count);
                 if (playlist.is_mirror) {
                     string status = refreshing ? _("Saved YouTube playlist") :
@@ -1000,15 +1202,10 @@ namespace Anthology {
                 }
                 if (playlist_header != null) playlist_header.metadata = summary;
                 description.label = "";
-                for (int i = 0; i < entries.length; i++) {
-                    if (!items[i].playable) continue;
-                    if (!matches (items[i], query)) continue;
-                    var result = new LibraryResult (items[i], entries[i].unavailable || entries[i].media_id == null ? _("Private, deleted, or unavailable") : offline[i] ? _("Available offline") : "");
-                    result.entry = entries[i]; result.position = i; result.total = entries.length;
-                    desired += result;
-                }
-                destination.reconcile (desired);
-                destination.widget.visible = desired.length > 0;
+                if (more) {
+                    foreach (var result in desired) destination.append (result);
+                } else destination.reconcile (desired);
+                destination.widget.visible = destination.count > 0;
                 if (query != "" && destination.count == 0 && !refreshing) description.label = _("No matching items");
                 else if (track_count == 0 && !refreshing) {
                     if (!playlist.is_mirror) description.label = _("Add items using the Add to Playlist action");
@@ -1024,7 +1221,7 @@ namespace Anthology {
                     PlaybackCoordinator.diagnostic (e);
                 }
             }
-            finally { requests--; }
+            finally { if (serial == playlist_generation) playlist_reading = false; requests--; }
         }
 
         private void configure_playlist_card (MediaCard card, LibraryResult result, Storage.Playlist playlist) {
@@ -1061,7 +1258,7 @@ namespace Anthology {
             requests++;
             try {
                 bool available = false;
-                yield service.library.run ((r) => { available = r.downloads.has_playlist_downloads (id); }, cancel);
+                yield service.library.run_read ((r) => { available = r.downloads.has_playlist_downloads (id); }, cancel);
                 if (!closing && selected_playlist == id) button.visible = available;
             } catch (Error e) { if (!(e is IOError.CANCELLED)) PlaybackCoordinator.diagnostic (e); }
             finally { requests--; }
@@ -1095,7 +1292,7 @@ namespace Anthology {
             try {
                 Storage.Playlist? playlist = null;
                 int count = 0;
-                yield service.library.run ((r) => { playlist = r.playlists.get_playlist (id); count = r.downloads.playlist_file_count (id); }, cancel);
+                yield service.library.run_read ((r) => { playlist = r.playlists.get_playlist (id); count = r.downloads.playlist_file_count (id); }, cancel);
                 if (closing) return;
                 var dialog = new Adw.MessageDialog (navigation.get_root () as Gtk.Window,
                     (playlist.is_mirror ? _("Remove “%s”?") : _("Delete “%s”?")).printf (playlist.title),
@@ -1191,7 +1388,7 @@ namespace Anthology {
             requests++;
             Storage.Playlist[] playlists = {};
             try {
-                yield service.library.run ((r) => { playlists = r.playlists.list (mode); }, cancel);
+                yield service.library.run_read ((r) => { playlists = r.playlists.list (mode); }, cancel);
                 if (closing) return;
                 // Library may not have been opened yet. Navigation is rooted
                 // even when this pane has not been added to a page.
@@ -1265,9 +1462,11 @@ namespace Anthology {
         }
 
         public void stop () {
+            clear_saved_views ();
             creator_paging.stop ();
             cancel_older_load ();
             if (subscriptions != null) subscriptions.stop ();
+            if (availability_handler != 0) { service.library.disconnect (availability_handler); availability_handler = 0; }
             if (history_handler != 0) { service.library.disconnect (history_handler); history_handler = 0; }
             if (service_handler != 0) { service.disconnect (service_handler); service_handler = 0; }
             if (playlist_handler != 0) { service.disconnect (playlist_handler); playlist_handler = 0; }
@@ -1277,7 +1476,7 @@ namespace Anthology {
             if (results != null) results.stop ();
             if (creator_results != null) creator_results.stop ();
             if (entry_rows != null) entry_rows.stop ();
-            closing = true; cancel.cancel (); query_cancel.cancel (); playlist_cancel.cancel ();
+            closing = true; cancel.cancel (); query_cancel.cancel (); playlist_cancel.cancel (); play_cancel.cancel ();
         }
     }
 }
