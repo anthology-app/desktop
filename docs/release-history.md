@@ -2,6 +2,14 @@
 
 These notes preserve the original dates and changes from earlier AppStream entries. Some versions no longer have downloadable packages. See the [installation guide](https://github.com/anthology-app/desktop/wiki/Installation) for current upgrade and backup instructions.
 
+## 0.2.33 · 2026-12-22
+
+- Keep listening while the next video or song loads and pause playback during the switch
+- See SponsorBlock segments on the timeline, choose how to skip each category and undo a skip
+- Switch back to the original title and thumbnail when using DeArrow
+- Check playback statistics and recover automatically when hardware decoding fails
+- Choose which actions local MCP clients can perform
+
 ## 0.2.32 · 2026-12-19
 
 - See more videos and albums on Home, with up to four columns of Quick Picks on wide screens

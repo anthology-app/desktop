@@ -34,14 +34,15 @@
   <url type="help">https://github.com/anthology-app/desktop/wiki/Home</url>
   <url type="bugtracker">https://github.com/anthology-app/desktop/issues</url>
   <releases>
-    <release version="0.2.33" date="2026-12-22" type="stable">
+    <release version="0.2.34" date="2026-12-22" type="stable">
       <description>
         <ul>
-          <li>Keep listening while the next video or song loads and pause playback during the switch</li>
-          <li>See SponsorBlock segments on the timeline, choose how to skip each category and undo a skip</li>
-          <li>Switch back to the original title and thumbnail when using DeArrow</li>
-          <li>Check playback statistics and recover automatically when hardware decoding fails</li>
-          <li>Choose which actions local MCP clients can perform</li>
+          <li>Return to a library category faster with your filters, sort order and scroll position intact</li>
+          <li>Play or shuffle an entire playlist while the track list is still loading</li>
+          <li>Keep downloaded tracks playable until their replacements finish downloading</li>
+          <li>Listen to a music video offline when you have only its audio saved</li>
+          <li>Undo a playlist removal even after a sync</li>
+          <li>Select the current song again to restart it from the beginning</li>
         </ul>
       </description>
     </release>
