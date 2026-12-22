@@ -338,6 +338,7 @@ namespace Anthology {
         private int64 disk_bytes () {
             int64 bytes = 0;
             foreach (var e in entries.get_values ()) {
+                if (e.blocks.size () == 0) continue;
                 foreach (string number in e.blocks.get_keys ()) bytes += int64.min (BLOCK_BYTES, e.total - int64.parse (number) * BLOCK_BYTES);
                 bytes += 16384 + e.blocks.size () * 100; // Index allowance, included in the budget.
             }
@@ -346,11 +347,19 @@ namespace Anthology {
 
         private uint song_count () {
             var ids = new HashTable<string, bool> (str_hash, str_equal);
-            foreach (var e in entries.get_values ()) ids[e.item.id] = true;
+            foreach (var e in entries.get_values ()) if (e.blocks.size () > 0) ids[e.item.id] = true;
             return ids.size ();
         }
 
         private void prune (int64 reserve = 0) {
+            // Resolving a stream reserves no disk space or song slot. A failed
+            // first range must not displace playable audio from a full cache.
+            entries.foreach_remove ((key, entry) => {
+                if (entry.blocks.size () != 0 || AtomicInt.get (ref entry.pins) != 0) return false;
+                resolutions.remove (key);
+                if (entry.total > 0) remove_directory (folder (entry));
+                return true;
+            });
             while (song_count () > limit_songs || entries.size () > 10000 || disk_bytes () + reserve > MAX_CACHE_BYTES ||
                    entries.find ((k, e) => { return e.discard && AtomicInt.get (ref e.pins) == 0; }) != null) {
                 MusicCacheEntry? victim = null;
