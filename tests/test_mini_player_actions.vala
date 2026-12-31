@@ -176,6 +176,7 @@ private async void exercise (Adw.Application app) throws Error {
     var backend = new MiniPlayer ();
     var coordinator = new PlaybackCoordinator (library, provider, backend); yield coordinator.restore ();
     yield coordinator.configure_music_preload (0);
+    coordinator.recommendations = new RecommendationService (library, provider);
     var service = new LibraryService (library, provider);
     var downloads = new DownloadManager (library); service.downloads = downloads;
     string playlist_id = "";
@@ -186,6 +187,11 @@ private async void exercise (Adw.Application app) throws Error {
     var window = new Anthology.Window (app, coordinator, provider, new Gtk.DrawingArea (), service);
     window.resizable = false; window.set_default_size (1240, 820); window.present ();
     assert (!window.lookup_action ("queue").get_enabled ());
+    window.lookup_action ("section").activate (new Variant.string ("music"));
+    window.lookup_action ("queue").activate (null); yield delay (160);
+    assert (window.visible_page == "player" && find_css (window, "now-playing").get_mapped ());
+    assert (tooltip (window, "Up Next (Ctrl+J)") != null);
+    window.show_browser ();
     var song = new MediaItem ("sssssssssss", "song", "Mini fixture song with a long title for testing large text"); song.duration = 180;
     song.creators = {new MediaItem ("UCmini", "artist", "Mini fixture artist")};
     song.byline = "Mini fixture artist";
@@ -200,11 +206,11 @@ private async void exercise (Adw.Application app) throws Error {
     var credits = find_css (mini, "creator-links") as Gtk.Label;
     assert (credits.get_text () == "Mini fixture artist · 2.3B views · 15M likes");
     var sparse = new MediaItem ("aaaaaaaaaaa", "song", "Sparse");
-    assert (Anthology.Window.song_statistics (sparse) == "");
+    assert (CreatorLinks.song_statistics (sparse) == "");
     sparse.view_count_text = "1.2M";
-    assert (Anthology.Window.song_statistics (sparse) == "1.2M views");
+    assert (CreatorLinks.song_statistics (sparse) == "1.2M views");
     sparse.view_count_text = null; sparse.like_count_text = "1";
-    assert (Anthology.Window.song_statistics (sparse) == "1 like");
+    assert (CreatorLinks.song_statistics (sparse) == "1 like");
     var quick_like = tooltip (mini, "Like") as MediaLikeButton;
     assert (quick_like != null);
     yield wait_like (quick_like, "Like");
@@ -216,6 +222,9 @@ private async void exercise (Adw.Application app) throws Error {
     window.set_default_size (360, 700); yield delay (120);
     assert (!quick_like.get_mapped ());
     var fallback = window.get_focus ();
+    for (int i = 0; i < 50 && (fallback == null || (fallback != menu && !fallback.is_ancestor (menu))); i++) {
+        yield delay (); fallback = window.get_focus ();
+    }
     assert (fallback == menu || (fallback != null && fallback.is_ancestor (menu)));
     window.set_default_size (1240, 820); yield delay (120);
     yield wait_like (quick_like, "Unlike");
@@ -232,6 +241,8 @@ private async void exercise (Adw.Application app) throws Error {
     assert (window.visible_page == "browse");
     click_bar (mini, find_css (mini, "mini-title")); yield delay (100);
     assert (window.visible_page == "player");
+    var expanded_credits = find_css (find_css (window, "now-playing"), "creator-links") as Gtk.Label;
+    assert (expanded_credits.get_text () == credits.get_text ());
     var queue_button = tooltip (window, "Up Next (Ctrl+J)") as Gtk.Button;
     assert (queue_button != null);
     queue_button.clicked (); yield delay (100);
@@ -296,8 +307,10 @@ private async void exercise (Adw.Application app) throws Error {
             Environment.get_variable ("ADW_DEBUG_HIGH_CONTRAST") == null);
     backend.seconds = 57; coordinator.seeked (57); yield delay (50);
     assert (text_label (mini, "0:57") != null && text_label (mini, "2:00") != null);
-    foreach (int width in new int[] {1240, 920, 880, 360}) {
-        assert ((width == 360 ? shuffle : play).grab_focus ());
+    var tabs = find_css (window, "phone-navigation");
+    assert (tabs != null);
+    foreach (int width in new int[] {1240, 920, 880, 412, 360}) {
+        assert ((width == 412 ? shuffle : play).grab_focus ());
         window.set_default_size (width, 700); yield delay (100);
         assert (window.get_width () == width);
         var focus = window.get_focus ();
@@ -306,10 +319,19 @@ private async void exercise (Adw.Application app) throws Error {
             Adw.StyleManager.get_default ().color_scheme = theme; yield delay (100);
             assert_inside (menu, window); assert_inside (transport, window);
             Graphene.Rect bounds; assert (transport.compute_bounds (window, out bounds));
-            if (width > 360) assert (Math.fabs (bounds.origin.x + bounds.size.width / 2 - window.get_width () / 2.0) <= 2);
+            if (width > 550) assert (Math.fabs (bounds.origin.x + bounds.size.width / 2 - window.get_width () / 2.0) <= 2);
             assert_inside (title, window);
+            assert (tabs.get_mapped () == (width <= 550));
+            if (width <= 550) {
+                assert_inside (tabs, window);
+                assert (text_label (tabs, "Channels") != null);
+                foreach (var target in new Gtk.Widget[] {tabs.get_first_child (), play, menu}) {
+                    assert (target.compute_bounds (window, out bounds));
+                    assert (bounds.size.width >= 44 && bounds.size.height >= 44);
+                }
+            }
             assert (title.label == song.title && title.get_width () >= 120);
-            assert (shuffle.get_mapped () == (width > 360));
+            assert (shuffle.get_mapped () == (width > 550));
             assert ((tooltip (mini, "Unlike") != null) == (width > 550));
             assert (tooltip (mini, "Add to Playlist…") == null);
             assert (tooltip (mini, "Download…") == null);
@@ -319,7 +341,7 @@ private async void exercise (Adw.Application app) throws Error {
             var duration = find_css (mini, "duration-time");
             assert (elapsed.get_parent () == duration.get_parent ());
             assert_inside (elapsed, window); assert_inside (duration, window);
-            if (width > 360) assert (elapsed.get_parent ().get_parent () == menu.get_parent ());
+            if (width > 550) assert (elapsed.get_parent ().get_parent () == menu.get_parent ());
             assert (shuffle.has_css_class ("flat") && !play.has_css_class ("flat"));
             yield capture (mini, "mini-bar-%d-%s".printf (width, theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
             yield capture (window, "mini-player-%d-%s".printf (width, theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
@@ -328,7 +350,7 @@ private async void exercise (Adw.Application app) throws Error {
             assert_inside (button (menu.popover, "Add to Playlist…"), menu.popover);
             var shuffle_menu = button (menu.popover, "Shuffle") as Gtk.ToggleButton;
             var repeat_menu = button (menu.popover, "Repeat Off");
-            assert ((shuffle_menu != null && shuffle_menu.get_mapped ()) == (width == 360));
+            assert ((shuffle_menu != null && shuffle_menu.get_mapped ()) == (width <= 550));
             yield capture (menu.popover, "mini-song-options-%d-%s".printf (width, theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
             if (width == 360) {
                 assert (repeat_menu != null && repeat_menu.get_mapped ());
@@ -341,6 +363,17 @@ private async void exercise (Adw.Application app) throws Error {
             menu.popdown (); yield delay (30);
         }
     }
+    var offline = tooltip (tabs, "Offline") as Gtk.ToggleButton;
+    var home = tooltip (tabs, "Home") as Gtk.ToggleButton;
+    assert (offline != null && home != null);
+    offline.clicked (); yield delay (120);
+    assert (window.visible_page == "offline" && offline.active && !home.active);
+    home.clicked (); yield delay (120);
+    assert (window.visible_page == "browse" && home.active && !offline.active);
+    window.focus_search (); yield delay (100);
+    assert (!tabs.get_mapped ());
+    window.lookup_action ("leave-fullscreen").activate (null); yield delay (100);
+    assert (tabs.get_mapped ());
     string initial_decorations = settings.gtk_decoration_layout;
     settings.gtk_decoration_layout = ":minimize,maximize,close";
     settings.gtk_xft_dpi = 144 * 1024; yield delay (100);
@@ -367,6 +400,7 @@ private async void exercise (Adw.Application app) throws Error {
     assert (tooltip (mini, "Like") != null);
     window.set_default_size (360, 700); yield delay (120);
     window.lookup_action ("queue").activate (null); yield delay (200);
+    assert (!tabs.get_mapped ());
     assert (window.visible_page == "queue" && !split.show_sidebar && find_css (window, "queue-pane").get_mapped ());
     var video = new MediaItem ("vvvvvvvvvvv", "video", "Floating fixture video"); video.duration = 120;
     video.creators = {new MediaItem ("UCvideo", "channel", "Video fixture creator")};

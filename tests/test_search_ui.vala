@@ -123,7 +123,8 @@ private async void exercise (Adw.ColorScheme scheme) throws Error {
     string directory = DirUtils.make_tmp ("anthology-search-ui-XXXXXX");
     string path = Path.build_filename (directory, "library.sqlite3");
     var library = yield Storage.Library.open (path);
-    yield library.run ((r) => { r.search.remember ("video", "Fixture recent search"); });
+    string recent = "Fixture recent search with a long title and a distinctive ending on the next line";
+    yield library.run ((r) => { r.search.remember ("video", recent); });
     var provider = new UiSuggestionProvider ();
     var entry = new Gtk.SearchEntry ();
     var suggestions = new SearchSuggestions (entry, "video", library, provider);
@@ -137,6 +138,8 @@ private async void exercise (Adw.ColorScheme scheme) throws Error {
     var list = descendant (popup, typeof (Gtk.ListBox)) as Gtk.ListBox;
     yield wait_popup (popup, "initial recent searches");
     assert (popup != null && popup.visible && list != null && list.get_row_at_index (0) != null);
+    var query_label = descendant (list.get_row_at_index (0), typeof (Gtk.Label)) as Gtk.Label;
+    assert (query_label != null && query_label.wrap && query_label.lines == 2);
     var focused = window.get_focus ();
     assert (focused != null && !focused.is_ancestor (list)); // Showing suggestions preserves typing focus.
     assert (provider.calls == 0);
@@ -150,14 +153,14 @@ private async void exercise (Adw.ColorScheme scheme) throws Error {
     string activated = "";
     suggestions.activated.connect (() => { activated = entry.text; });
     list.row_activated (list.get_row_at_index (0));
-    assert (activated == "Fixture recent search" && !popup.visible);
+    assert (activated == recent && !popup.visible);
     assert (window.get_focus () != null && (window.get_focus () == entry || window.get_focus ().is_ancestor (entry)) && !window.get_focus ().is_ancestor (list));
     yield wait_popup (popup, "activated search dismissal", false);
     entry.text = "fixture";
     yield wait_popup (popup, "edit after activation");
     assert (popup.visible && provider.calls == 0);
     var remove = descendant (list.get_row_at_index (0), typeof (Gtk.Button)) as Gtk.Button;
-    assert (remove != null); remove.clicked ();
+    assert (remove != null && remove.width_request >= 44 && remove.height_request >= 44); remove.clicked ();
     yield wait_popup (popup, "removed last recent search", false);
     yield library.run ((r) => { assert (r.search.suggestions ("video", "").length == 0); r.state.set_setting ("live_search_suggestions", "true"); });
     // Only the final settled text reaches the optional live provider.

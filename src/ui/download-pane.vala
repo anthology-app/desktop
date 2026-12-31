@@ -38,6 +38,7 @@ namespace Anthology {
             subtitle_label.add_css_class ("dim-label"); subtitle_label.add_css_class ("caption"); labels.append (subtitle_label);
             details.append (labels);
             var controls = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4); controls.valign = Gtk.Align.CENTER;
+            controls.add_css_class ("download-actions");
             cancel = BrowsePane.icon_button ("process-stop-symbolic", _("Cancel Download"));
             retry = BrowsePane.icon_button ("view-refresh-symbolic", _("Retry Download"));
             open = BrowsePane.icon_button ("folder-open-symbolic", _("Open Download Folder"));

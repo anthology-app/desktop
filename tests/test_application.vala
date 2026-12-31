@@ -1548,6 +1548,9 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     window.present ();
     window.lookup_action ("section").activate (new Variant.string ("music"));
     var song = new MediaItem ("aaaaaaaaaaa", "song", "First queue song");
+    song.byline = "Anthology Sessions";
+    song.view_count_text = "2,300,000 views";
+    song.like_count_text = "15000";
     song.artwork_uri = "https://i.ytimg.com/vi/fixture-art-0/hqdefault.jpg";
     yield c.add (song, "music", true);
     var next_song = new MediaItem ("bbbbbbbbbbb", "song", "Next queue song");
@@ -1655,10 +1658,12 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
             assert (up_next != null);
             assert_inside_window (up_next, window);
             assert_inside_window (music, window);
-            assert_inside_window (actions, window); assert_inside_window (save, window);
+            assert_inside_window (actions, window);
+            if (width == 360) assert (!save.get_mapped ());
+            else assert_inside_window (save, window);
             var transport = find_css_widget (music, "transport-buttons", true);
             foreach (string caption in new string[] {"Shuffle", "Previous (Ctrl+Alt+Left)", "Next (Ctrl+Alt+Right)", "Repeat Off"}) {
-                var button = find_icon_button (transport, caption, true); assert (button != null);
+                var button = find_icon_button (transport, caption, true); assert (button != null && button.has_css_class ("flat"));
                 assert_inside_window (button, window); assert (button.grab_focus ());
             }
             yield capture (window, "music-layout-%d-%s".printf (width, theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
@@ -1678,6 +1683,7 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
                 // Native popovers can extend beyond the parent window while
                 // staying on the monitor. Check their own usable content area.
                 assert (settings.popover.get_width () <= window.get_width ());
+                assert (find_button (settings.popover, "Add to Playlist…", true) != null);
                 assert_inside_window (share, settings.popover); assert_inside_window (radio, settings.popover);
                 yield capture (settings.popover, "music-options-360-%s".printf (theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
                 settings.popdown (); yield delay ();
@@ -1700,6 +1706,17 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
             assert (window.visible_page == "player" && !queue.get_mapped ());
         }
     }
+    window.set_default_size (360, 480); yield delay ();
+    assert (music.has_css_class ("phone-player"));
+    assert_inside_window (actions, window);
+    assert_inside_window (find_css_widget (music, "transport-buttons", true), window);
+    yield capture (window, "music-layout-360-short");
+    yield open_playback_popover (settings);
+    assert (settings.popover.get_height () <= window.get_height ());
+    assert (collapse.grab_focus ()); yield delay ();
+    assert_inside_window (collapse, settings.popover);
+    settings.popdown ();
+    window.set_default_size (360, 700); yield delay ();
     queue_action.activate (null); yield delay ();
     var queue_position = queue_scroll.vadjustment;
     queue_position.value = 250;
@@ -3044,6 +3061,8 @@ private async void exercise_music_home (Adw.Application app) throws Error {
     assert (first_bounds.origin.y == second_bounds.origin.y && second_bounds.origin.x > first_bounds.origin.x);
     var first = find_card (quick, "song");
     assert (first != null && !first.item.byline.contains ("Artist 4"));
+    var pick_title = ((Gtk.Button) find_css_widget (first, "media-title")).child as Gtk.Label;
+    assert (pick_title != null && pick_title.lines == 1);
     assert (find_button (home, "Favorites Mix") != null && find_button (home, "Discovery Mix") != null);
     foreach (var theme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
         Adw.StyleManager.get_default ().color_scheme = theme; yield delay ();
@@ -3057,6 +3076,7 @@ private async void exercise_music_home (Adw.Application app) throws Error {
     assert (rows.get_child_at_index (0).compute_bounds (home, out first_bounds));
     assert (rows.get_child_at_index (1).compute_bounds (home, out second_bounds));
     assert (second_bounds.origin.x == first_bounds.origin.x);
+    assert (rows.max_children_per_line == 1 && pick_title.lines == 2);
     assert (rows.get_child_at_index (3).get_mapped () && !rows.get_child_at_index (4).get_mapped ());
     var show_all = find_button (home, "Show All"); assert (show_all != null && show_all.get_mapped ());
     show_all.clicked (); yield delay ();
@@ -3067,6 +3087,7 @@ private async void exercise_music_home (Adw.Application app) throws Error {
     assert (find_css_widget (home, "home-mixes").get_width () <= 360);
     yield capture (window, "music-home-360");
     window.set_default_size (1240, 900); yield delay ();
+    assert (rows.max_children_per_line == 4 && pick_title.lines == 1);
     first = find_card (find_css_widget (home, "quick-picks"), "song");
     string clicked = first.item.id;
     // A new history entry changes Quick Picks while the old card is pressed.

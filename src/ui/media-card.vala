@@ -155,6 +155,38 @@ namespace Anthology {
             catch (LinkError e) { return "creator:%d".printf (index); }
         }
 
+        private static string compact_count (string? text) {
+            if (text == null || text == "") return "";
+            string number = text.split (" ", 2)[0].replace (",", "");
+            int64 count;
+            if (!int64.try_parse (number, out count, null, 10) || count < 0)
+                return Regex.match_simple ("^[0-9]+([.][0-9]+)?[KMB]$", number) ? number : "";
+            if (count < 1000) return count.to_string ();
+            double scaled = count;
+            string unit = "";
+            foreach (string suffix in new string[] {"K", "M", "B"}) {
+                if (scaled < 999.95) break;
+                scaled /= 1000;
+                unit = suffix;
+            }
+            string value = "%.1f".printf (scaled);
+            return (value.has_suffix (".0") ? value.substring (0, value.length - 2) : value) + unit;
+        }
+
+        internal static string song_statistics (MediaItem? item) {
+            if (item == null || item.kind != "song" || item.live) return "";
+            string views = compact_count (item.view_count_text);
+            string likes = compact_count (item.like_count_text);
+            string suffix = "";
+            string separator = item.byline != "" || item.creators.length > 0 ? " · " : "";
+            if (views != "") {
+                suffix += separator + (views == "1" ? _("1 view") : _("%s views").printf (views));
+                separator = " · ";
+            }
+            if (likes != "") suffix += separator + (likes == "1" ? _("1 like") : _("%s likes").printf (likes));
+            return suffix;
+        }
+
         public void set_item (MediaItem? item, bool music = true, bool search_missing_artist = false, string suffix = "") {
             creators = {};
             if (item == null) { text.label = ""; return; }
@@ -842,6 +874,10 @@ namespace Anthology {
         private void share_item () {
             try { ShareDialog.create (item, null, share_mode).present (this); }
             catch (LinkError e) { message (_("Could not share this item")); }
+        }
+
+        internal void set_narrow_row (bool narrow) {
+            title_label.lines = narrow ? 2 : 1;
         }
 
         public void set_video_thumbnail_width (int width) {

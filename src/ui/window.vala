@@ -32,6 +32,7 @@ namespace Anthology {
         private bool watch_layout;
         private bool watch_sidebar_open;
         private NavigationPane navigation;
+        private PhoneNavigation? phone_navigation;
         private ulong pins_changed_handler;
         private Gtk.Button navigation_button;
         private Adw.WindowTitle page_title;
@@ -97,6 +98,9 @@ namespace Anthology {
                 if (value) mini_player.add_css_class ("compact");
                 else mini_player.remove_css_class ("compact");
                 mini_controls.show_queue_options = !value;
+                if (value) add_css_class ("phone");
+                else remove_css_class ("phone");
+                update_phone_navigation ();
             }
         }
         private PlayerItemMenu? mini_item_menu;
@@ -218,6 +222,7 @@ namespace Anthology {
             toolbar.add_top_bar (header);
 
             searches = new Gtk.Stack (); searches.hexpand = true; searches.hhomogeneous = false;
+            searches.add_css_class ("search-controls");
             searches.add_named (video.search_controls, "video"); searches.add_named (music.search_controls, "music");
             var search_clamp = new Adw.Clamp (); search_clamp.maximum_size = 700;
             search_clamp.tightening_threshold = 500;
@@ -340,6 +345,13 @@ namespace Anthology {
             mini_player = build_mini_player ();
             mini_revealer = UiMotion.revealer (Gtk.RevealerTransitionType.SLIDE_UP);
             mini_revealer.child = mini_player; root.append (mini_revealer);
+            if (service != null) {
+                phone_navigation = new PhoneNavigation (downloads != null);
+                phone_navigation.selected.connect (select_destination);
+                root.append (phone_navigation);
+                floating_revealer.notify["reveal-child"].connect (update_phone_navigation);
+                search_bar.notify["reveal-child"].connect (update_phone_navigation);
+            }
             content = root;
             var narrow = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 900sp"));
             narrow.add_setter (queue_split, "collapsed", true);
@@ -360,9 +372,11 @@ namespace Anthology {
             compact.add_setter (mini_actions, "hexpand", false);
             compact.add_setter (video.search, "width-chars", 4);
             compact.add_setter (music.search, "width-chars", 4);
+            foreach (var pane in new BrowsePane[] {video, music})
+                if (pane.library_pane != null) compact.add_setter (pane.library_pane.local_search, "width-chars", 4);
             if (downloads != null) compact.add_setter (downloads, "compact", true);
             compact.add_setter (mini_metadata, "spacing", 6);
-            compact.add_setter (mini_art, "display-size", 36);
+            compact.add_setter (mini_art, "display-size", 40);
             if (music.home != null) compact.add_setter (music.home, "compact", true);
             add_breakpoint ((owned) compact);
             changed_handler = coordinator.changed.connect (() => { refresh_queue (); update_player (); });
@@ -474,16 +488,18 @@ namespace Anthology {
                 var pane = active_pane ().library_pane;
                 if (pane != null) pane.change_sidebar_pin.begin (pin.kind, pin.target, false);
             });
-            navigation.destination_requested.connect ((destination) => {
-                show_content_page (destination == "offline" ? "offline" : "browse");
-                if (destination == "home") active_pane ().show_home ();
-                else if (destination != "offline") {
-                    string[] names = {"following", "likes", "history", "library"};
-                    for (uint i = 0; i < names.length; i++) if (destination == names[i]) active_pane ().show_library_category (i);
-                }
-                update_navigation ();
-            });
+            navigation.destination_requested.connect (select_destination);
             return navigation;
+        }
+
+        private void select_destination (string destination) {
+            show_content_page (destination == "offline" ? "offline" : "browse");
+            if (destination == "home") active_pane ().show_home ();
+            else if (destination != "offline") {
+                string[] names = {"following", "likes", "history", "library"};
+                for (uint i = 0; i < names.length; i++) if (destination == names[i]) active_pane ().show_library_category (i);
+            }
+            update_navigation ();
         }
 
         private void update_sidebar_pins () {
@@ -1015,6 +1031,17 @@ namespace Anthology {
             }
         }
 
+        private void update_phone_navigation () {
+            if (phone_navigation == null) return;
+            bool show = mini_compact && navigation_split.show_content && !fullscreen_layout &&
+                !search_bar.reveal_child && !floating_revealer.reveal_child &&
+                (visible_page == "browse" || visible_page == "offline");
+            if (!show && phone_navigation.get_focus_child () != null && navigation_button.get_mapped ())
+                navigation_button.grab_focus ();
+            phone_navigation.visible = show;
+            if (show) phone_navigation.update (section, visible_page == "offline" ? "offline" : active_pane ().destination);
+        }
+
         private void update_navigation () {
             if (navigation == null || content_stack == null) return;
             updating = true;
@@ -1034,6 +1061,7 @@ namespace Anthology {
             else page_title.title = pane.page_title;
             page_title.subtitle = page == "browse" ? (section == "music" ? _("Music") : _("Video")) : "";
             update_search_bar ();
+            update_phone_navigation ();
             updating = false;
         }
 
@@ -1082,37 +1110,6 @@ namespace Anthology {
             }
             ContextMenu.bind (mini_metadata, mini_options); ContextMenu.bind (mini_options, mini_options);
         }
-        private static string compact_count (string? text) {
-            if (text == null || text == "") return "";
-            string number = text.split (" ", 2)[0].replace (",", "");
-            int64 count;
-            if (!int64.try_parse (number, out count, null, 10) || count < 0)
-                return Regex.match_simple ("^[0-9]+([.][0-9]+)?[KMB]$", number) ? number : "";
-            if (count < 1000) return count.to_string ();
-            double scaled = count;
-            string unit = "";
-            foreach (string suffix in new string[] {"K", "M", "B"}) {
-                if (scaled < 999.95) break;
-                scaled /= 1000;
-                unit = suffix;
-            }
-            string value = "%.1f".printf (scaled);
-            return (value.has_suffix (".0") ? value.substring (0, value.length - 2) : value) + unit;
-        }
-
-        internal static string song_statistics (MediaItem? item) {
-            if (item == null || item.kind != "song" || item.live) return "";
-            string views = compact_count (item.view_count_text);
-            string likes = compact_count (item.like_count_text);
-            string suffix = "";
-            string separator = item.byline != "" || item.creators.length > 0 ? " · " : "";
-            if (views != "") {
-                suffix += separator + (views == "1" ? _("1 view") : _("%s views").printf (views));
-                separator = " · ";
-            }
-            if (likes != "") suffix += separator + (likes == "1" ? _("1 like") : _("%s likes").printf (likes));
-            return suffix;
-        }
 
         private void update_player () {
             updating = true;
@@ -1123,7 +1120,7 @@ namespace Anthology {
             if (mini_art.get_parent () is Gtk.Button)
                 mini_art.get_parent ().update_property (Gtk.AccessibleProperty.LABEL, _("Show Player"),
                     Gtk.AccessibleProperty.DESCRIPTION, item == null ? "" : item.title, -1);
-            byline_label.set_item (item, coordinator.mode == "music", false, song_statistics (item));
+            byline_label.set_item (item, coordinator.mode == "music", false, CreatorLinks.song_statistics (item));
             var download = coordinator.download_artwork;
             string identity = item == null ? "" : item.id + (item.artwork_uri ?? "") + (download?.identity ?? "");
             if (identity != artwork_identity) { artwork_identity = identity; mini_art.set_download_item (item, download); }
@@ -1141,7 +1138,7 @@ namespace Anthology {
             if (show_floating) toasts.add_css_class ("floating-video-active");
             else toasts.remove_css_class ("floating-video-active");
             volume.value = coordinator.backend.volume;
-            mini_controls.refresh (); player.refresh ();
+            mini_controls.refresh (); player.refresh (section);
             update_watch_layout ();
             if (visible_page == "player") page_title.title = player.music_expanded ? _("Now Playing") : _("Watch");
             announce_playback (item, occurrence);

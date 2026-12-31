@@ -18,10 +18,15 @@ namespace Anthology {
         }
 
         private void update_rows () {
+            rows.max_children_per_line = compact ? 1 : 4;
             int index = 0;
-            for (var row = rows.get_first_child (); row != null; row = row.get_next_sibling ())
-                row.visible = !compact || show_all.active || index++ < 4;
-            show_all.visible = compact;
+            for (var row = rows.get_first_child (); row != null; row = row.get_next_sibling ()) {
+                var card = (MediaCard) ((Gtk.FlowBoxChild) row).get_child ();
+                card.set_narrow_row (compact);
+                row.visible = !compact || show_all.active || index < 4;
+                index++;
+            }
+            show_all.visible = compact && index > 4;
             show_all.label = show_all.active ? _("Show Less") : _("Show All");
             show_all.tooltip_text = show_all.active ? _("Show Fewer Quick Picks") : _("Show All Quick Picks");
             show_all.update_state (Gtk.AccessibleState.EXPANDED, show_all.active, -1);
@@ -450,7 +455,7 @@ namespace Anthology {
             if (picks.length > 0) {
                 add_heading (_("Quick Picks"));
                 var rows = new Gtk.FlowBox (); rows.homogeneous = true; rows.selection_mode = Gtk.SelectionMode.NONE;
-                rows.min_children_per_line = 1; rows.max_children_per_line = 4;
+                rows.min_children_per_line = 1;
                 rows.column_spacing = 12; rows.row_spacing = 4; rows.margin_start = rows.margin_end = 24;
                 rows.add_css_class ("quick-picks");
                 for (int i = 0; i < picks.length; i++) {
@@ -464,8 +469,7 @@ namespace Anthology {
                     configure_home_card (card, item);
                     rows.insert (card, -1);
                 }
-                if (picks.length > 4) active_section.append (new QuickPicks (this, rows));
-                else active_section.append (rows);
+                active_section.append (new QuickPicks (this, rows));
             }
             if (picks.length > 0 || favorites.length > 0 || discovery.length > 0) {
                 add_heading (_("Start a Mix"));

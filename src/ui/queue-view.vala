@@ -70,6 +70,7 @@ namespace Anthology {
         private uint64 display_revision = uint64.MAX;
         private bool last_upcoming_only;
         private bool last_busy;
+        private int video_thumbnail_width = 112;
         public int current_position { get; private set; default = -1; }
         private HashTable<MediaRow, QueueBinding> bound = new HashTable<MediaRow, QueueBinding> (direct_hash, direct_equal);
 
@@ -92,9 +93,13 @@ namespace Anthology {
                     row.update_property (Gtk.AccessibleProperty.DESCRIPTION, _("Current queue item"), -1);
                 }
                 var card = row.card;
-                if (mode == "video") card.bind_community (coordinator.community);
+                if (mode == "video") {
+                    if (video_thumbnail_width < 112) card.set_video_thumbnail_width (video_thumbnail_width);
+                    card.bind_community (coordinator.community);
+                }
                 card.options.visible = true;
                 card.options.tooltip_text = _("Queue Actions for %s").printf (result.item.title);
+                card.options.update_property (Gtk.AccessibleProperty.LABEL, card.options.tooltip_text, -1);
                 card.playback_busy = coordinator.busy;
                 card.details_requested.connect (() => { details_requested (mode, result.item); });
                 card.enqueue_requested.connect (() => { coordinator.add.begin (result.item, mode); });
@@ -166,6 +171,14 @@ namespace Anthology {
                 var result = model.get_item (position) as LibraryResult;
                 if (result != null) activate_entry (section, result.entry.id, result.item);
             });
+        }
+
+        internal void set_video_thumbnail_width (int width) {
+            // Fit the narrow watch layout without enlarging ordinary queue rows.
+            width = width.clamp (96, 112);
+            if (video_thumbnail_width == width) return;
+            video_thumbnail_width = width;
+            foreach (var row in bound.get_keys ()) row.card.set_video_thumbnail_width (width);
         }
 
         private void activate_entry (string mode, string entry, MediaItem item) {

@@ -277,6 +277,7 @@ namespace Anthology {
         private string seek_mode;
         public Gtk.Scale seek_bar { get { return timeline; } }
         public Gtk.Box progress_row { get; private set; }
+        internal Gtk.Box transport_buttons { get; private set; }
         internal Gtk.Box? mini_time { get; private set; }
         public bool popover_open { get { return volume != null && volume.active; } }
         public bool show_duration { get { return remaining.visible; } set { remaining.visible = value; } }
@@ -289,6 +290,7 @@ namespace Anthology {
                 if (!value && focus != null && (focus == shuffle || focus == repeat ||
                     focus.is_ancestor (shuffle) || focus.is_ancestor (repeat))) play.grab_focus ();
                 shuffle.visible = repeat.visible = value;
+                if (mini_time != null) transport_buttons.spacing = value ? 4 : 2;
             }
         }
         public bool stacked_video {
@@ -371,6 +373,7 @@ namespace Anthology {
             progress.hexpand = true;
             if (!video && !compact) append (progress);
             var buttons = new Gtk.Box (Gtk.Orientation.HORIZONTAL, compact ? 4 : 12);
+            transport_buttons = buttons;
             buttons.add_css_class ("transport-buttons");
             buttons.halign = video ? Gtk.Align.START : Gtk.Align.CENTER;
             if (!video) {
@@ -405,13 +408,11 @@ namespace Anthology {
                     var q = coordinator.queue (coordinator.mode);
                     coordinator.options.begin (coordinator.mode, q.shuffle, next_repeat_mode (q.repeat_mode));
                 }); buttons.append (repeat);
-            }
-            if (compact && !video) {
                 foreach (var button in new Gtk.Button[] {shuffle, previous, next, repeat})
                     button.add_css_class ("flat");
             }
             if (!compact || video) {
-                volume = volume_button (); volume.valign = Gtk.Align.CENTER; volume.value = coordinator.backend.volume;
+                volume = volume_button (video); volume.valign = Gtk.Align.CENTER; volume.value = coordinator.backend.volume;
                 volume.tooltip_text = _("Volume");
                 volume.value_changed.connect ((value) => { if (!updating) coordinator.backend.volume = value; });
                 if (!video) progress.append (volume);
@@ -613,6 +614,9 @@ namespace Anthology {
         public bool working { get { return saving_theater || (music_like != null && music_like.working) ||
             (floating_item_menu != null && floating_item_menu.working); } }
         private Artwork cover;
+        private string? empty_section;
+        private Gtk.Box music;
+        private Gtk.MenuButton music_settings;
         private Gtk.Label music_title;
         private CreatorLinks music_artist;
         private Gtk.Button music_album;
@@ -622,6 +626,15 @@ namespace Anthology {
         private Gtk.Box music_actions;
         private MediaLikeButton? music_like;
         private Gtk.Button music_save;
+        internal bool phone_music {
+            get { return music.has_css_class ("phone-player"); }
+            set {
+                if (value && music_save.has_focus) music_settings.grab_focus ();
+                if (value) music.add_css_class ("phone-player");
+                else music.remove_css_class ("phone-player");
+                music_save.visible = !value && music_like != null;
+            }
+        }
         private LibraryService? library_service;
         private Gtk.Button music_info;
         private Gtk.Button music_share;
@@ -721,7 +734,7 @@ namespace Anthology {
             modes.vhomogeneous = false;
             append (modes);
 
-            var music = new Gtk.Box (Gtk.Orientation.VERTICAL, 12); music.add_css_class ("now-playing");
+            music = new Gtk.Box (Gtk.Orientation.VERTICAL, 12); music.add_css_class ("now-playing");
             music.valign = Gtk.Align.CENTER;
             cover = new Artwork (null, true, 160); cover.hexpand = true;
             cover.halign = Gtk.Align.FILL;
@@ -760,6 +773,7 @@ namespace Anthology {
             var music_spinner = new Gtk.Spinner (); music_spinner.spinning = true;
             music_loading_indicator.append (music_spinner);
             music_loading_label = new Gtk.Label (""); music_loading_indicator.append (music_loading_label);
+            music_loading_label.wrap = true; music_loading_label.wrap_mode = Pango.WrapMode.WORD_CHAR;
             music_loading_label.add_css_class ("dim-label");
             music_cancel_opening = new Gtk.Button.with_label (_("Cancel"));
             music_cancel_opening.clicked.connect (() => { coordinator.stop.begin (); });
@@ -783,9 +797,10 @@ namespace Anthology {
             music_save.visible = false;
             music_save.clicked.connect (() => { if (coordinator.current_item != null) save_requested (coordinator.current_item); });
             music_actions.append (music_save);
-            var music_settings = BrowsePane.menu_button ("view-more-symbolic", _("Song Options"));
+            music_settings = BrowsePane.menu_button ("view-more-symbolic", _("Song Options"));
             var music_settings_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 12);
             music_settings_box.add_css_class ("player-settings");
+            music_settings_box.add_css_class ("music-options");
             music_settings_box.margin_start = music_settings_box.margin_end = music_settings_box.margin_top = music_settings_box.margin_bottom = 12;
             music_speed = new Gtk.DropDown.from_strings ({"0.5×", "1×", "1.25×", "1.5×", "2×"}); music_speed.selected = 1;
             music_speed.tooltip_text = _("Playback speed");
@@ -806,7 +821,11 @@ namespace Anthology {
             music_collapse.tooltip_text = _("Collapse Player");
             music_collapse.clicked.connect (() => { collapse_requested (); });
             music_settings_box.append (music_collapse);
-            var music_popover = new Gtk.Popover (); music_popover.child = music_settings_box; music_settings.popover = music_popover;
+            var options_scroll = new Gtk.ScrolledWindow ();
+            options_scroll.hscrollbar_policy = Gtk.PolicyType.NEVER;
+            options_scroll.propagate_natural_height = true; options_scroll.max_content_height = 480;
+            options_scroll.child = music_settings_box;
+            var music_popover = new Gtk.Popover (); music_popover.child = options_scroll; music_settings.popover = music_popover;
             radio.clicked.connect (music_popover.popdown);
             music_info.clicked.connect (music_popover.popdown);
             music_share.clicked.connect (music_popover.popdown);
@@ -832,18 +851,35 @@ namespace Anthology {
             var narrow_music = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 720sp"));
             var short_music = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-height: 720sp"));
             var short_narrow_music = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 720sp and max-height: 720sp"));
-            foreach (var breakpoint in new Adw.Breakpoint[] {narrow_music, short_narrow_music}) {
+            var phone = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 480sp"));
+            var short_phone = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 480sp and max-height: 720sp"));
+            var small_phone = new Adw.Breakpoint (Adw.BreakpointCondition.parse ("max-width: 480sp and max-height: 520sp"));
+            foreach (var breakpoint in new Adw.Breakpoint[] {narrow_music, short_narrow_music, phone, short_phone, small_phone}) {
                 breakpoint.add_setter (music_canvas, "margin-start", 16);
                 breakpoint.add_setter (music_canvas, "margin-end", 16);
                 breakpoint.add_setter (music_canvas, "margin-top", 12);
                 breakpoint.add_setter (music_canvas, "margin-bottom", 12);
             }
-            foreach (var breakpoint in new Adw.Breakpoint[] {short_music, short_narrow_music}) {
+            foreach (var breakpoint in new Adw.Breakpoint[] {short_music, short_narrow_music, short_phone}) {
                 breakpoint.add_setter (cover_clamp, "maximum-size", 240);
                 breakpoint.add_setter (cover_clamp, "tightening-threshold", 200);
             }
+            foreach (var breakpoint in new Adw.Breakpoint[] {phone, short_phone, small_phone}) {
+                breakpoint.add_setter (this, "phone-music", true);
+                breakpoint.add_setter (music, "spacing", 8);
+                breakpoint.add_setter (music_controls.transport_buttons, "spacing", 8);
+                breakpoint.add_setter (music_title, "margin-top", 0);
+                breakpoint.add_setter (music_artist.text, "lines", 2);
+                breakpoint.add_setter (music_settings_box, "spacing", 6);
+            }
+            small_phone.add_setter (cover, "display-size", 112);
+            small_phone.add_setter (cover_clamp, "maximum-size", 112);
+            small_phone.add_setter (cover_clamp, "tightening-threshold", 96);
+            small_phone.add_setter (options_scroll, "max-content-height", 288);
             adaptive_music.add_breakpoint (narrow_music); adaptive_music.add_breakpoint (short_music);
             adaptive_music.add_breakpoint (short_narrow_music);
+            adaptive_music.add_breakpoint (phone); adaptive_music.add_breakpoint (short_phone);
+            adaptive_music.add_breakpoint (small_phone);
             adaptive_music.vexpand = true; modes.add_named (adaptive_music, "music");
 
             video_main = new Gtk.Box (Gtk.Orientation.VERTICAL, 0);
@@ -1173,7 +1209,8 @@ namespace Anthology {
             row.append (label); row.append (control); destination.append (row);
         }
 
-        public void refresh () {
+        public void refresh (string? section = null) {
+            if (section != null) empty_section = section;
             autoplay_prompt.visible = coordinator.autoplay_countdown > 0;
             autoplay_prompt_heading.label = ngettext ("Up Next in %d Second", "Up Next in %d Seconds",
                 (ulong) coordinator.autoplay_countdown).printf (coordinator.autoplay_countdown);
@@ -1204,7 +1241,8 @@ namespace Anthology {
             music_loading_indicator.visible = loading_indicator.visible = coordinator.backend.buffering ||
                 ((!coordinator.loaded || can_cancel_opening) && coordinator.status_text != "");
             var item = coordinator.current_item;
-            bool video = coordinator.mode == "video" || (item != null && item.kind == "video");
+            bool video = item == null ? (empty_section ?? coordinator.mode) == "video" :
+                coordinator.mode == "video" || item.kind == "video";
             modes.visible_child_name = video ? "video" : "music";
             string title = item == null ? _("Nothing Playing") : item.title;
             music_title.label = title;
@@ -1215,7 +1253,7 @@ namespace Anthology {
             music_retry.sensitive = failure_retry.sensitive;
             music_info.update_property (Gtk.AccessibleProperty.LABEL, _("View Details for %s").printf (title), -1);
             if (get_mapped () && video) video_queue.refresh ();
-            music_artist.set_item (item);
+            music_artist.set_item (item, true, false, CreatorLinks.song_statistics (item));
             var album = item == null ? null : item.album;
             music_album.visible = !video && album != null && album.kind == "album" && album.title.strip () != "";
             music_album.sensitive = !coordinator.busy;
@@ -1259,8 +1297,9 @@ namespace Anthology {
                     music_item_menu.append (menu);
                 }
                 if (music_like != null) { music_actions.remove (music_like); music_like = null; }
-                music_save.visible = !video && item != null && item.playable && library_service != null;
-                if (music_save.visible) {
+                bool can_save = !video && item != null && item.playable && library_service != null;
+                music_save.visible = can_save && !phone_music;
+                if (can_save) {
                     music_like = new MediaLikeButton (library_service, item, coordinator.mode);
                     music_like.message.connect ((text) => { if (!closing) coordinator.message (text); });
                     music_actions.prepend (music_like);

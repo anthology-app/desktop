@@ -10,6 +10,14 @@ private Gtk.MenuButton? first_menu (Gtk.Widget widget) {
     return null;
 }
 
+private Artwork? thumbnail (Gtk.Widget widget) {
+    if (widget is Artwork) return widget as Artwork;
+    for (var child = widget.get_first_child (); child != null; child = child.get_next_sibling ()) {
+        var image = thumbnail (child); if (image != null) return image;
+    }
+    return null;
+}
+
 private Gtk.Widget? menu_label (Gtk.Widget widget, string title) {
     if (widget is Gtk.Label && ((Gtk.Label) widget).label == title) return widget;
     for (var child = widget.get_first_child (); child != null; child = child.get_next_sibling ()) {
@@ -47,6 +55,14 @@ private async void exercise () throws Error {
     assert (view.model.get_item (0) == item && changes == 0);
     assert (window.get_focus () == focused && first_menu (view.widget) == menu);
     var row = menu.get_ancestor (typeof (MediaCard)) as MediaCard; assert (row != null);
+    // A narrow watch page shrinks the artwork without rebinding a focused row.
+    var image = thumbnail (row);
+    assert (image != null && image.display_size == 112);
+    view.set_video_thumbnail_width (96);
+    assert (image.display_size == 96 && image.height_request == 54);
+    view.set_video_thumbnail_width (200);
+    assert (image.display_size == 112 && image.height_request == 63);
+    assert (changes == 0 && window.get_focus () == focused);
     foreach (string action in new string[] {"Play", "Share…", "Copy Link", "Move Up", "Move Down", "Remove From Queue"}) {
         bool found = false;
         for (int i = 0; i < row.menu.get_n_items (); i++) {

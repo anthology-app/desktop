@@ -252,3 +252,52 @@
 .home-mix { padding: 16px; border-radius: 14px; background: @card_bg_color; }
 .quick-picks .media-row { background: @card_bg_color; }
 .quick-picks > flowboxchild { padding: 0; background: transparent; }
+
+/* Compact windows use larger hit areas without enlarging the icon artwork. */
+.phone-navigation {
+    padding: 4px;
+    background: @window_bg_color;
+    border-top: 1px solid alpha(currentColor, 0.1);
+}
+.phone-navigation button {
+    min-width: 0;
+    min-height: 44px;
+    padding: 2px 4px;
+    border-radius: 12px;
+}
+.phone-navigation button:checked {
+    color: @accent_color;
+    background: alpha(@accent_bg_color, 0.14);
+}
+.phone .detail-actions button,
+.phone .heading-actions button,
+.phone .search-controls searchentry,
+.phone .search-controls dropdown > button,
+.phone .watch-actions button,
+.phone .navigation-modes button,
+.phone .navigation-pin button,
+.phone .music-queue-heading button,
+.phone .offline-switcher button { min-height: 32px; padding-top: 6px; padding-bottom: 6px; }
+.phone .navigation-destinations row { min-height: 30px; }
+.phone .navigation-pin .navigation-unpin { min-width: 32px; opacity: 1; }
+.phone .music-queue-heading { padding: 8px 12px; }
+.phone .media-row menubutton > button,
+.phone .queue-list menubutton > button,
+.phone .download-actions > button,
+.phone .download-actions > menubutton > button,
+.phone .mini-layout .transport-buttons > button,
+.phone .mini-player-options > button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 6px;
+}
+.phone .compact-progress scale { padding: 6px 0 15px; }
+.phone .compact-progress scale:active slider { opacity: 1; }
+.phone .compact-player .player-item-menu button,
+.phone .music-options button { min-height: 32px; padding-top: 6px; padding-bottom: 6px; }
+.now-playing.phone-player .transport-buttons > button:not(.large-play),
+.now-playing.phone-player .music-player-actions button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 6px;
+}
