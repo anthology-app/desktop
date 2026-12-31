@@ -214,8 +214,19 @@ private async void exercise (Adw.Application app) throws Error {
     var quick_like = tooltip (mini, "Like") as MediaLikeButton;
     assert (quick_like != null);
     yield wait_like (quick_like, "Like");
+    assert (!quick_like.active && quick_like.icon_name == "anthology-thumbs-up-outline-symbolic");
+    backend.seconds = 57; coordinator.seeked (57);
+    foreach (var theme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
+        Adw.StyleManager.get_default ().color_scheme = theme; yield delay (100);
+        yield capture (mini, theme == Adw.ColorScheme.FORCE_LIGHT ? "mini-unliked-light" : "mini-unliked-dark");
+    }
     quick_like.clicked (); yield wait_like (quick_like, "Unlike");
     assert (quick_like.active && quick_like.icon_name == "thumbs-up-symbolic");
+    if (Environment.get_variable ("ANTHOLOGY_UI_SCREENSHOTS") != null) {
+        quick_like.set_state_flags (Gtk.StateFlags.PRELIGHT, false);
+        yield capture (mini, "mini-liked-hover");
+        quick_like.unset_state_flags (Gtk.StateFlags.PRELIGHT);
+    }
     assert (yield service.media_is_liked (song, "music"));
     assert (!(yield service.media_is_liked (song, "video")));
     assert (quick_like.grab_focus ());
@@ -254,7 +265,9 @@ private async void exercise (Adw.Application app) throws Error {
     yield wait_like (like, "Unlike");
     like.clicked (); yield wait_like (like, "Like");
     assert (!quick_like.active && quick_like.tooltip_text == "Like");
+    assert (quick_like.icon_name == "anthology-thumbs-up-outline-symbolic");
     like.clicked (); yield wait_like (like, "Unlike");
+    assert (quick_like.active && quick_like.icon_name == "thumbs-up-symbolic");
     assert (yield service.media_is_liked (song, "music"));
     assert (!(yield service.media_is_liked (song, "video")));
     // Transport updates must preserve the visible menu and keyboard focus.

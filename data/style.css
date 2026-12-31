@@ -103,6 +103,9 @@
     background: @window_bg_color;
 }
 .mini-layout { margin: 0 12px; }
+.mini-layout button.mini-like:checked { color: @accent_color; }
+.mini-layout button.mini-like:checked:not(:hover):not(:active) { background: transparent; box-shadow: none; }
+.mini-layout button.mini-like:hover:not(:active) { background: alpha(currentColor, 0.1); }
 .compact-player.compact .mini-layout { margin: 0 6px; }
 .mini-artwork-button, .mini-artwork-button:hover, .mini-artwork-button:active { padding: 0; border-radius: 7px; }
 .compact-player .artwork { border-radius: 7px; }

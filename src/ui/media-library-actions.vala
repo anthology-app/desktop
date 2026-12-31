@@ -155,7 +155,11 @@ namespace Anthology {
 
         public MediaLikeButton.icon_only (LibraryService service, MediaItem item, string mode) {
             this (service, item, mode, false);
-            icon_name = "thumbs-up-symbolic";
+            update_icon ();
+        }
+
+        private void update_icon () {
+            icon_name = actions.liked ? "thumbs-up-symbolic" : "anthology-thumbs-up-outline-symbolic";
         }
 
         public MediaLikeButton (LibraryService service, MediaItem item, string mode, bool show_icon = true) {
@@ -185,7 +189,8 @@ namespace Anthology {
             string text = actions.liked ? _("Unlike") : _("Like");
             string caption = actions.saving ? actions.pending_label : count < 0 ? text : _("%s · %s").printf (text, count.to_string ());
             if (content != null) content.label = caption;
-            else if (icon_name == null) label = caption;
+            else if (icon_name != null) update_icon ();
+            else label = caption;
             tooltip_text = actions.saving ? actions.pending_label : text;
             update_property (Gtk.AccessibleProperty.LABEL, caption, -1);
             ((Gtk.Accessible) this).update_state (Gtk.AccessibleState.BUSY, actions.working, -1);
