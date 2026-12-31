@@ -34,15 +34,14 @@
   <url type="help">https://github.com/anthology-app/desktop/wiki/Home</url>
   <url type="bugtracker">https://github.com/anthology-app/desktop/issues</url>
   <releases>
-    <release version="0.2.34" date="2026-12-22" type="stable">
+    <release version="0.2.35" date="2026-12-31" type="stable">
       <description>
         <ul>
-          <li>Return to a library category faster with your filters, sort order and scroll position intact</li>
-          <li>Play or shuffle an entire playlist while the track list is still loading</li>
-          <li>Keep downloaded tracks playable until their replacements finish downloading</li>
-          <li>Listen to a music video offline when you have only its audio saved</li>
-          <li>Undo a playlist removal even after a sync</li>
-          <li>Select the current song again to restart it from the beginning</li>
+          <li>Use bottom navigation and larger touch targets in phone-sized windows</li>
+          <li>Click the song bar to open Now Playing and choose Up Next, or press Ctrl+J to open the queue directly</li>
+          <li>See public view and like counts beside the artist when available</li>
+          <li>Spot songs you’ve liked by the filled thumb in the song bar and Now Playing</li>
+          <li>Find Add to Playlist and Download under More Song Options on the song bar</li>
         </ul>
       </description>
     </release>

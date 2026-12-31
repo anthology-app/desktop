@@ -2,6 +2,15 @@
 
 These notes preserve the original dates and changes from earlier AppStream entries. Some versions no longer have downloadable packages. See the [installation guide](https://github.com/anthology-app/desktop/wiki/Installation) for current upgrade and backup instructions.
 
+## 0.2.34 · 2026-12-22
+
+- Return to a library category faster with your filters, sort order and scroll position intact
+- Play or shuffle an entire playlist while the track list is still loading
+- Keep downloaded tracks playable until their replacements finish downloading
+- Listen to a music video offline when you have only its audio saved
+- Undo a playlist removal even after a sync
+- Select the current song again to restart it from the beginning
+
 ## 0.2.33 · 2026-12-22
 
 - Keep listening while the next video or song loads and pause playback during the switch
