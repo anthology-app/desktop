@@ -161,10 +161,13 @@ class MusicTests(unittest.TestCase):
 
     def test_resolved_video_display_statistics(self):
         raw = {"id": "aaaaaaaaaaa", "title": "Fixture", "url": "https://example.invalid/stream",
-               "view_count": 1234567, "upload_date": "20261031", "release_date": "20261030"}
+               "view_count": 1234567, "like_count": 15000000, "upload_date": "20261031", "release_date": "20261030"}
         metadata = streams(raw)["item"]
         self.assertEqual(metadata["view_count_text"], "1,234,567 views")
         self.assertEqual(metadata["published_text"], "2026-10-30")
+        self.assertEqual(metadata["like_count_text"], "15000000")
+        for invalid in (None, True, -1, "hidden"):
+            self.assertIsNone(streams(dict(raw, like_count=invalid))["item"]["like_count_text"])
         raw.pop("view_count")
         raw["release_date"] = "invalid"
         self.assertIsNone(streams(raw)["item"]["view_count_text"])

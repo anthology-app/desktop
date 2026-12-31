@@ -60,7 +60,7 @@ namespace Anthology {
                     if (field == "album_id" && !Regex.match_simple ("^[A-Za-z0-9_-]{2,256}$", item.get_string_member (field)))
                         throw new HelperError.PROTOCOL ("Invalid album identity");
                 }
-                foreach (string field in new string[] {"view_count_text", "published_text"}) {
+                foreach (string field in new string[] {"view_count_text", "like_count_text", "published_text"}) {
                     if (!item.has_member (field) || item.get_null_member (field)) continue;
                     require_type (item, field, typeof (string));
                     if (item.get_string_member (field).length > 256)

@@ -169,7 +169,8 @@ def media_details(raw, playback=False):
                           "creators": [{"id": creator_id, "name": str(name)[:4096]}] if name else [],
                           "duration_seconds": raw.get("duration"), "is_live": result["is_live"],
                           "shorts_status": "unknown", "artwork_uri": artwork(candidates),
-                          "view_count_text": f'{raw["view_count"]:,} views' if isinstance(raw.get("view_count"), int) and raw["view_count"] >= 0 else None,
+                          "view_count_text": f'{raw["view_count"]:,} views' if type(raw.get("view_count")) is int and raw["view_count"] >= 0 else None,
+                          "like_count_text": str(raw["like_count"]) if type(raw.get("like_count")) is int and raw["like_count"] >= 0 else None,
                           "published_text": None,
                           "description": raw["description"][:32768] if isinstance(raw.get("description"), str) else None}
         date = raw.get("release_date") or raw.get("upload_date")
