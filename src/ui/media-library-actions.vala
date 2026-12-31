@@ -155,6 +155,9 @@ namespace Anthology {
 
         public MediaLikeButton.icon_only (LibraryService service, MediaItem item, string mode) {
             this (service, item, mode, false);
+            add_css_class ("flat");
+            add_css_class ("circular");
+            add_css_class ("player-like");
             update_icon ();
         }
 

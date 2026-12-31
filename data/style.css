@@ -103,9 +103,11 @@
     background: @window_bg_color;
 }
 .mini-layout { margin: 0 12px; }
-.mini-layout button.mini-like:checked { color: @accent_color; }
-.mini-layout button.mini-like:checked:not(:hover):not(:active) { background: transparent; box-shadow: none; }
-.mini-layout button.mini-like:hover:not(:active) { background: alpha(currentColor, 0.1); }
+button.player-like:checked { color: @accent_color; }
+button.player-like:checked:not(:hover):not(:active) { background: transparent; box-shadow: none; }
+button.player-like:hover:not(:active),
+.music-player-actions > button:hover:not(:active),
+.music-player-actions > menubutton > button:hover:not(:active) { background: alpha(currentColor, 0.1); }
 .compact-player.compact .mini-layout { margin: 0 6px; }
 .mini-artwork-button, .mini-artwork-button:hover, .mini-artwork-button:active { padding: 0; border-radius: 7px; }
 .compact-player .artwork { border-radius: 7px; }
@@ -246,10 +248,11 @@
 .now-playing .playback-controls { padding: 0; }
 .now-playing .transport-buttons > button.large-play { min-width: 56px; min-height: 56px; }
 .now-playing .transport-buttons { margin-top: 4px; }
-.music-player-actions > flowboxchild { padding: 0; background: transparent; }
-.now-playing .transport-buttons > button:not(.large-play),
-.music-player-actions button,
-.music-player-actions menubutton > button { min-width: 24px; min-height: 24px; padding: 8px 12px; border-radius: 10px; }
+.now-playing .transport-buttons > button:not(.large-play) { min-width: 24px; min-height: 24px; padding: 8px 12px; border-radius: 10px; }
+.music-player-actions > button,
+.music-player-actions > menubutton > button { min-width: 32px; min-height: 32px; padding: 6px; border-radius: 50%; }
+.music-player-actions > button image,
+.music-player-actions > menubutton > button image { -gtk-icon-size: 20px; }
 .music-queue-heading { padding: 20px 20px 12px; }
 .home-mixes > flowboxchild { padding: 0; background: transparent; }
 .home-mix { padding: 16px; border-radius: 14px; background: @card_bg_color; }
@@ -298,8 +301,7 @@
 .phone .compact-progress scale:active slider { opacity: 1; }
 .phone .compact-player .player-item-menu button,
 .phone .music-options button { min-height: 32px; padding-top: 6px; padding-bottom: 6px; }
-.now-playing.phone-player .transport-buttons > button:not(.large-play),
-.now-playing.phone-player .music-player-actions button {
+.now-playing.phone-player .transport-buttons > button:not(.large-play) {
     min-width: 32px;
     min-height: 32px;
     padding: 6px;

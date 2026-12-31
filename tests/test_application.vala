@@ -1619,7 +1619,7 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     window.show_player (); yield wait_for_expanded_music_player (window);
     var music_title = find_css_widget (music, "title-1", true);
     assert (music_title is Gtk.Label && music_title.get_parent () == music);
-    assert (settings.icon_name == "view-more-symbolic");
+    assert (settings.icon_name == "view-more-symbolic" && !settings.has_frame);
     settings.popdown (); yield delay ();
     backend.failure_reason = PlaybackFailure.AUDIO_OUTPUT;
     backend.failed (); yield delay ();
@@ -1632,8 +1632,12 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     var like = find_type (actions, typeof (MediaLikeButton)) as MediaLikeButton;
     var save = find_icon_button (actions, "Add to Playlist…", true);
     assert (like != null && save != null && like.sensitive);
+    assert (save.icon_name == "anthology-playlist-add-symbolic" && save.has_css_class ("flat"));
+    assert (like.child is Gtk.Image && like.has_css_class ("flat") && like.has_css_class ("circular"));
+    assert (like.icon_name == "anthology-thumbs-up-outline-symbolic" && like.tooltip_text == "Like");
     like.clicked (); while (like.working) yield delay (10);
     assert (like.active && (yield service.media_is_liked (song, "music")));
+    assert (like.icon_name == "thumbs-up-symbolic" && like.tooltip_text == "Unlike");
     save.clicked (); yield delay ();
     var chooser = find_message_dialog ("Add to Playlist"); assert (chooser != null && chooser.transient_for == window);
     chooser.response ("close"); chooser.close (); yield delay ();
@@ -1659,14 +1663,27 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
             assert_inside_window (up_next, window);
             assert_inside_window (music, window);
             assert_inside_window (actions, window);
-            if (width == 360) assert (!save.get_mapped ());
-            else assert_inside_window (save, window);
+            foreach (var action in new Gtk.Widget[] {like, save, settings}) {
+                assert_inside_window (action, window);
+                Graphene.Rect action_bounds;
+                assert (action.compute_bounds (window, out action_bounds));
+                assert (action_bounds.size.width >= 44 && action_bounds.size.height >= 44);
+            }
             var transport = find_css_widget (music, "transport-buttons", true);
             foreach (string caption in new string[] {"Shuffle", "Previous (Ctrl+Alt+Left)", "Next (Ctrl+Alt+Right)", "Repeat Off"}) {
                 var button = find_icon_button (transport, caption, true); assert (button != null && button.has_css_class ("flat"));
                 assert_inside_window (button, window); assert (button.grab_focus ());
             }
             yield capture (window, "music-layout-%d-%s".printf (width, theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
+            if (width == 360 && theme == Adw.ColorScheme.FORCE_DARK) {
+                like.clicked (); while (like.working) yield delay (10);
+                assert (!like.active && like.icon_name == "anthology-thumbs-up-outline-symbolic" && like.tooltip_text == "Like");
+                yield dismiss_fixture_notifications (window);
+                yield capture (window, "music-layout-360-unliked");
+                like.clicked (); while (like.working) yield delay (10);
+                assert (like.active && like.icon_name == "thumbs-up-symbolic");
+                yield dismiss_fixture_notifications (window);
+            }
             if (width == 360) {
                 for (int attempt = 0; (!settings.get_mapped () || settings.get_width () == 0) && attempt < 100; attempt++)
                     yield delay (20);

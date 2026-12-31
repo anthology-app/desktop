@@ -2,6 +2,7 @@
 <gresources>
   <gresource prefix="/com/vysp3r/Anthology">
     <file alias="icons/scalable/actions/anthology-favorite-symbolic.svg">icons/hicolor/scalable/actions/anthology-favorite-symbolic.svg</file>
+    <file alias="icons/scalable/actions/anthology-playlist-add-symbolic.svg">icons/hicolor/scalable/actions/anthology-playlist-add-symbolic.svg</file>
     <file alias="icons/scalable/actions/anthology-discover-symbolic.svg">icons/hicolor/scalable/actions/anthology-discover-symbolic.svg</file>
     <file alias="icons/scalable/actions/anthology-sync-symbolic.svg">icons/hicolor/scalable/actions/anthology-sync-symbolic.svg</file>
     <file alias="icons/scalable/actions/anthology-verified-symbolic.svg">icons/hicolor/scalable/actions/anthology-verified-symbolic.svg</file>

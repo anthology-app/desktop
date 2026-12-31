@@ -339,7 +339,7 @@ Leaving the video watch page moves playback into a floating mini player at the b
 
 The song bar and Now Playing show available public views and likes alongside the artist, using playback metadata without additional requests. The Like button reflects the local library. Add to Playlist and Download stay in More Song Options. At 550sp or less, the time moves under the title and Like remains available through the menu. The artist link and playback controls work independently of the bar.
 
-At 550sp or less, bottom shortcuts open Home, Channels or Artists, Playlists, and Offline when available. The navigation panel still contains the Video and Music switcher, likes, history, and pinned items. Search, the player, and the queue use the full window without those shortcuts. At 480sp or less in Now Playing, Add to Playlist is in Song Options.
+At 550sp or less, bottom shortcuts open Home, Channels or Artists, Playlists, and Offline when available. The navigation panel still contains the Video and Music switcher, likes, history, and pinned items. Search, the player, and the queue use the full window without those shortcuts. Now Playing keeps Like, Add to Playlist and Song Options together as icon buttons even on narrow screens.
 
 Selecting a song in Music starts it at the beginning, including when selecting the same queue entry again. Play after reopening uses the restored queue position when playback memory is enabled. Pausing and resuming, stream recovery and timestamped links preserve their requested positions.
 

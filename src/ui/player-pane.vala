@@ -616,7 +616,6 @@ namespace Anthology {
         private Artwork cover;
         private string? empty_section;
         private Gtk.Box music;
-        private Gtk.MenuButton music_settings;
         private Gtk.Label music_title;
         private CreatorLinks music_artist;
         private Gtk.Button music_album;
@@ -629,10 +628,8 @@ namespace Anthology {
         internal bool phone_music {
             get { return music.has_css_class ("phone-player"); }
             set {
-                if (value && music_save.has_focus) music_settings.grab_focus ();
                 if (value) music.add_css_class ("phone-player");
                 else music.remove_css_class ("phone-player");
-                music_save.visible = !value && music_like != null;
             }
         }
         private LibraryService? library_service;
@@ -793,11 +790,15 @@ namespace Anthology {
                 } catch (LinkError e) { coordinator.message (_("Could not copy this song link")); }
             });
             music_controls = new PlaybackControls (coordinator); music.append (music_controls);
-            music_save = BrowsePane.labeled_button (_("Add to Playlist…"), "list-add-symbolic");
+            music_save = BrowsePane.icon_button ("anthology-playlist-add-symbolic", _("Add to Playlist…"));
+            music_save.add_css_class ("flat");
+            music_save.add_css_class ("circular");
             music_save.visible = false;
             music_save.clicked.connect (() => { if (coordinator.current_item != null) save_requested (coordinator.current_item); });
             music_actions.append (music_save);
-            music_settings = BrowsePane.menu_button ("view-more-symbolic", _("Song Options"));
+            var music_settings = BrowsePane.menu_button ("view-more-symbolic", _("Song Options"));
+            music_settings.has_frame = false;
+            music_settings.add_css_class ("circular");
             var music_settings_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 12);
             music_settings_box.add_css_class ("player-settings");
             music_settings_box.add_css_class ("music-options");
@@ -1298,9 +1299,9 @@ namespace Anthology {
                 }
                 if (music_like != null) { music_actions.remove (music_like); music_like = null; }
                 bool can_save = !video && item != null && item.playable && library_service != null;
-                music_save.visible = can_save && !phone_music;
+                music_save.visible = can_save;
                 if (can_save) {
-                    music_like = new MediaLikeButton (library_service, item, coordinator.mode);
+                    music_like = new MediaLikeButton.icon_only (library_service, item, coordinator.mode);
                     music_like.message.connect ((text) => { if (!closing) coordinator.message (text); });
                     music_actions.prepend (music_like);
                 }

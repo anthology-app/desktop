@@ -1102,9 +1102,6 @@ namespace Anthology {
             mini_options.popover = mini_item_menu.create_popover ();
             if (feedback_service != null && mode == "music" && item.playable && item.kind != "video") {
                 mini_like = new MediaLikeButton.icon_only (feedback_service, item, mode);
-                mini_like.add_css_class ("flat");
-                mini_like.add_css_class ("circular");
-                mini_like.add_css_class ("mini-like");
                 mini_like.valign = Gtk.Align.CENTER;
                 mini_like.visible = !mini_compact;
                 mini_like.message.connect (show_message);
