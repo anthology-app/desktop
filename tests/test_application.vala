@@ -1675,16 +1675,17 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
                 assert_inside_window (button, window); assert (button.grab_focus ());
             }
             yield capture (window, "music-layout-%d-%s".printf (width, theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
-            if (width == 360 && theme == Adw.ColorScheme.FORCE_DARK) {
+            if (width == 360) {
+                var liked_color = like.child.get_color ();
+                assert (liked_color.equal (save.child.get_color ()));
                 like.clicked (); while (like.working) yield delay (10);
                 assert (!like.active && like.icon_name == "anthology-thumbs-up-outline-symbolic" && like.tooltip_text == "Like");
                 yield dismiss_fixture_notifications (window);
-                yield capture (window, "music-layout-360-unliked");
+                assert (like.child.get_color ().equal (liked_color));
+                yield capture (window, theme == Adw.ColorScheme.FORCE_LIGHT ? "music-layout-360-unliked-light" : "music-layout-360-unliked");
                 like.clicked (); while (like.working) yield delay (10);
                 assert (like.active && like.icon_name == "thumbs-up-symbolic");
                 yield dismiss_fixture_notifications (window);
-            }
-            if (width == 360) {
                 for (int attempt = 0; (!settings.get_mapped () || settings.get_width () == 0) && attempt < 100; attempt++)
                     yield delay (20);
                 assert (settings.get_mapped () && settings.get_width () > 0);

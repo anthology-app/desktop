@@ -103,7 +103,6 @@
     background: @window_bg_color;
 }
 .mini-layout { margin: 0 12px; }
-button.player-like:checked { color: @accent_color; }
 button.player-like:checked:not(:hover):not(:active) { background: transparent; box-shadow: none; }
 button.player-like:hover:not(:active),
 .music-player-actions > button:hover:not(:active),

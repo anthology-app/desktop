@@ -218,6 +218,7 @@ private async void exercise (Adw.Application app) throws Error {
     backend.seconds = 57; coordinator.seeked (57);
     foreach (var theme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
         Adw.StyleManager.get_default ().color_scheme = theme; yield delay (100);
+        assert (quick_like.child.get_color ().equal (mini.get_color ()));
         yield capture (mini, theme == Adw.ColorScheme.FORCE_LIGHT ? "mini-unliked-light" : "mini-unliked-dark");
     }
     quick_like.clicked (); yield wait_like (quick_like, "Unlike");
@@ -345,7 +346,9 @@ private async void exercise (Adw.Application app) throws Error {
             }
             assert (title.label == song.title && title.get_width () >= 120);
             assert (shuffle.get_mapped () == (width > 550));
-            assert ((tooltip (mini, "Unlike") != null) == (width > 550));
+            var visible_like = tooltip (mini, "Unlike") as MediaLikeButton;
+            assert ((visible_like != null) == (width > 550));
+            if (visible_like != null) assert (visible_like.child.get_color ().equal (mini.get_color ()));
             assert (tooltip (mini, "Add to Playlist…") == null);
             assert (tooltip (mini, "Download…") == null);
             assert (tooltip (mini, "Up Next (Ctrl+J)") == null && menu.get_next_sibling () == null);
