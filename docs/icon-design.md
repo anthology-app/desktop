@@ -21,6 +21,8 @@ Meson installs all three assets. GResources embeds the full-color/symbolic SVGs 
 
 ## Interface icons
 
+Anthology selects the Adwaita icon theme for its own GTK widgets at startup. This keeps controls consistent across desktops while symbolic icons still follow light, dark and high-contrast colors. Use `value-decrease-symbolic` and `value-increase-symbolic` for volume adjustments. Some desktop themes draw the default list removal icon as a cross.
+
 Use Adwaita symbolic icons where available. Anthology embeds its own action icons in `data/anthology.gresource.xml` from `data/icons/hicolor/scalable/actions/`. Give new app-specific icons an `anthology-` prefix and a `-symbolic.svg` suffix. Draw monochrome paths on a 16×16 canvas. Use transparent cutouts for details so GTK can recolor them in both themes.
 
 The UI test `symbolic icons resolve in Adwaita` checks the icon names in Vala and GtkBuilder files. Also inspect the rendered icons at their actual size in both themes. A valid name alone cannot catch filled-in shapes or poor contrast.

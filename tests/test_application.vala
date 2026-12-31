@@ -5169,7 +5169,7 @@ int main (string[] args) {
     ArtworkCache.network_enabled = false;
     HoverPreviews.get_default ().network_enabled = false;
     Adw.init ();
-    Gtk.IconTheme.get_for_display (Gdk.Display.get_default ()).add_resource_path ("/com/vysp3r/Anthology/icons");
+    configure_icons ();
     guard_fixture_input ();
     var css = new Gtk.CssProvider ();
     css.load_from_resource ("/com/vysp3r/Anthology/style.css");

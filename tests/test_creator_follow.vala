@@ -71,7 +71,7 @@ private async void capture (Gtk.Widget widget, string name) {
 }
 
 private async void exercise (Adw.Application app) throws Error {
-    Gtk.IconTheme.get_for_display (Gdk.Display.get_default ()).add_resource_path ("/com/vysp3r/Anthology/icons");
+    configure_icons ();
     string folder = DirUtils.make_tmp ("anthology-creator-follow-XXXXXX"), path = Path.build_filename (folder, "library.sqlite3");
     var library = yield Storage.Library.open (path);
     var provider = new FakeProvider ();

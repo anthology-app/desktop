@@ -364,7 +364,7 @@ int main (string[] args) {
     ArtworkCache.network_enabled = false; HoverPreviews.get_default ().network_enabled = false;
     var app = new Adw.Application ("com.vysp3r.Anthology.MiniActionsFixture", ApplicationFlags.NON_UNIQUE); int result = 0;
     app.activate.connect (() => {
-        Gtk.IconTheme.get_for_display (Gdk.Display.get_default ()).add_resource_path ("/com/vysp3r/Anthology/icons");
+        configure_icons ();
         var css = new Gtk.CssProvider (); css.load_from_resource ("/com/vysp3r/Anthology/style.css");
         Gtk.StyleContext.add_provider_for_display (Gdk.Display.get_default (), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
         app.hold ();

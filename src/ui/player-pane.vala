@@ -488,6 +488,8 @@ namespace Anthology {
 
         public static Gtk.VolumeButton framed_volume () {
             var button = new Gtk.VolumeButton ();
+            button.get_minus_button ().icon_name = "value-decrease-symbolic";
+            button.get_plus_button ().icon_name = "value-increase-symbolic";
             // GTK 4.14 added has-frame; keep the GTK 4.12 fallback usable too.
             if (button.get_class ().find_property ("has-frame") != null) button.set ("has-frame", true);
             else {

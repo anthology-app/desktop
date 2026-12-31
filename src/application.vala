@@ -30,7 +30,7 @@ namespace Anthology {
 
         protected override void startup () {
             base.startup ();
-            Gtk.IconTheme.get_for_display (Gdk.Display.get_default ()).add_resource_path ("/com/vysp3r/Anthology/icons");
+            configure_icons ();
             Gtk.Window.set_default_icon_name ("com.vysp3r.Anthology");
             var css = new Gtk.CssProvider ();
             css.load_from_resource ("/com/vysp3r/Anthology/style.css");
