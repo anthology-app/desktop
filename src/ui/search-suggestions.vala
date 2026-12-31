@@ -162,6 +162,7 @@ namespace Anthology {
             var root = entry.get_root ();
             var focused = root == null ? null : root.get_focus ();
             if (focused != null && focused.is_ancestor (list)) return;
+            bool narrow = window != null && window.get_width () <= Adw.LengthUnit.SP.to_px (550, entry.get_settings ());
             BrowsePane.clear (list);
             foreach (var suggestion in suggestions) {
                 var row = new Gtk.ListBoxRow ();
@@ -172,14 +173,19 @@ namespace Anthology {
                     suggestion.source == "library" ? "folder-music-symbolic" : "system-search-symbolic"));
                 var label = new Gtk.Label (suggestion.text);
                 label.xalign = 0; label.hexpand = true; label.ellipsize = Pango.EllipsizeMode.END;
+                if (narrow) {
+                    label.wrap = true; label.wrap_mode = Pango.WrapMode.WORD_CHAR; label.lines = 2;
+                }
                 var text_box = new Gtk.Box (Gtk.Orientation.VERTICAL, 2); text_box.hexpand = true; text_box.append (label);
                 var source = new Gtk.Label (suggestion.source == "history" ? _("Recent search") :
                     suggestion.source == "library" ? _("From the library") : _("YouTube suggestion"));
+                source.ellipsize = Pango.EllipsizeMode.END;
                 source.xalign = 0; source.add_css_class ("dim-label"); source.add_css_class ("caption"); text_box.append (source);
                 box.append (text_box);
                 if (suggestion.source == "history") {
                     var remove = BrowsePane.icon_button ("edit-delete-symbolic", _("Remove “%s” from search history").printf (suggestion.text));
                     remove.add_css_class ("flat");
+                    if (narrow) remove.width_request = remove.height_request = 44;
                     string text = suggestion.text;
                     remove.clicked.connect (() => { remove_history.begin (text); });
                     box.append (remove);

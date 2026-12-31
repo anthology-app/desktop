@@ -135,6 +135,7 @@ namespace Anthology {
         private void append_card (BrowseRowWidget contents, BrowseRow row, MediaItem item) {
             var card = new MediaCard (item, row.compact, item.library_sources, 0, row.video_row);
             if (row.video_row) card.set_video_thumbnail_width (contents.thumbnail_width);
+            else if (row.compact) card.set_narrow_row (contents.narrow);
             card.hexpand = row.compact || !row.square;
             card_bound (card);
             if (contents.contents.homogeneous) contents.contents.append (new HeightForWidthCardBin (card));
@@ -354,6 +355,7 @@ namespace Anthology {
         public bool populated { get { return contents.get_first_child () != null; } }
         private int estimated_height;
         private int viewport_width;
+        public bool narrow { get { return viewport_width > 0 && viewport_width <= 550; } }
         private bool allocated;
         public signal void first_layout ();
 
@@ -369,7 +371,12 @@ namespace Anthology {
         }
 
         public void set_viewport_width (int width) {
+            bool was_narrow = narrow;
             viewport_width = width;
+            if (row.compact && !row.video_row && was_narrow != narrow) {
+                var card = contents.get_first_child () as MediaCard;
+                if (card != null) card.set_narrow_row (narrow);
+            }
             int cell = (width - 36 - 12 * (row.columns - 1)) / row.columns;
             string kind = row.items[0].kind;
             bool creator = kind == "channel" || kind == "artist";

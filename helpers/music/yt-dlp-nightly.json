@@ -1,8 +1,8 @@
 {
-  "version": "2026.12.18.232715",
-  "sha256": "b43bcfe4fd430f7439fb9ad2bc01d5d0ea70846683166c22a9ccf5603f880d3b",
+  "version": "2026.12.22.232701",
+  "sha256": "0ff7c5242a763017ed2315728a914b25b539d315ff56abb783f419fef262531c",
   "previous": {
-    "version": "2026.12.17.232812",
-    "sha256": "9a7164c1e50339e2a4ff64a779fed67102afb1a3eea2e0be38cb2c6cdaf11ae3"
+    "version": "2026.12.18.232715",
+    "sha256": "b43bcfe4fd430f7439fb9ad2bc01d5d0ea70846683166c22a9ccf5603f880d3b"
   }
 }

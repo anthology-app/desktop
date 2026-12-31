@@ -99,14 +99,16 @@
 .playing-row { background: alpha(@accent_bg_color, 0.12); border-radius: 10px; }
 .playing-row .title, .playing-row .heading { color: @window_fg_color; }
 .compact-player {
-    padding: 0 12px 6px;
-    border-top: 1px solid alpha(currentColor, 0.09);
+    padding-bottom: 6px;
     background: @window_bg_color;
 }
-.compact-player.compact { padding-left: 6px; padding-right: 6px; }
-.compact-player > button { padding: 4px; }
+.mini-layout { margin: 0 12px; }
+button.player-like:checked:not(:hover):not(:active) { background: transparent; box-shadow: none; }
+button.player-like:hover:not(:active),
+.music-player-actions > button:hover:not(:active),
+.music-player-actions > menubutton > button:hover:not(:active) { background: alpha(currentColor, 0.1); }
+.compact-player.compact .mini-layout { margin: 0 6px; }
 .mini-artwork-button, .mini-artwork-button:hover, .mini-artwork-button:active { padding: 0; border-radius: 7px; }
-.compact-player scale { margin: 0; padding-top: 3px; padding-bottom: 3px; }
 .compact-player .artwork { border-radius: 7px; }
 .floating-video-player {
     background: black;
@@ -203,9 +205,9 @@
 }
 
 .compact-player .playback-controls { padding: 0; }
-.compact-progress { margin-bottom: 4px; }
-.compact-progress scale { padding: 0; }
+.compact-progress scale { margin: 0; padding: 0 0 8px; min-height: 0; }
 .compact-progress scale trough,
+.compact-progress scale fill,
 .compact-progress scale highlight { min-height: 3px; border-radius: 0; }
 .compact-progress scale slider { min-width: 16px; min-height: 16px; opacity: 0; transition: opacity 120ms ease-out; }
 .compact-progress scale:hover slider,
@@ -245,12 +247,61 @@
 .now-playing .playback-controls { padding: 0; }
 .now-playing .transport-buttons > button.large-play { min-width: 56px; min-height: 56px; }
 .now-playing .transport-buttons { margin-top: 4px; }
-.music-player-actions > flowboxchild { padding: 0; background: transparent; }
-.now-playing .transport-buttons > button:not(.large-play),
-.music-player-actions button,
-.music-player-actions menubutton > button { min-width: 24px; min-height: 24px; padding: 8px 12px; border-radius: 10px; }
+.now-playing .transport-buttons > button:not(.large-play) { min-width: 24px; min-height: 24px; padding: 8px 12px; border-radius: 10px; }
+.music-player-actions > button,
+.music-player-actions > menubutton > button { min-width: 32px; min-height: 32px; padding: 6px; border-radius: 50%; }
+.music-player-actions > button image,
+.music-player-actions > menubutton > button image { -gtk-icon-size: 20px; }
 .music-queue-heading { padding: 20px 20px 12px; }
 .home-mixes > flowboxchild { padding: 0; background: transparent; }
 .home-mix { padding: 16px; border-radius: 14px; background: @card_bg_color; }
 .quick-picks .media-row { background: @card_bg_color; }
 .quick-picks > flowboxchild { padding: 0; background: transparent; }
+
+/* Compact windows use larger hit areas without enlarging the icon artwork. */
+.phone-navigation {
+    padding: 4px;
+    background: @window_bg_color;
+    border-top: 1px solid alpha(currentColor, 0.1);
+}
+.phone-navigation button {
+    min-width: 0;
+    min-height: 44px;
+    padding: 2px 4px;
+    border-radius: 12px;
+}
+.phone-navigation button:checked {
+    color: @accent_color;
+    background: alpha(@accent_bg_color, 0.14);
+}
+.phone .detail-actions button,
+.phone .heading-actions button,
+.phone .search-controls searchentry,
+.phone .search-controls dropdown > button,
+.phone .watch-actions button,
+.phone .navigation-modes button,
+.phone .navigation-pin button,
+.phone .music-queue-heading button,
+.phone .offline-switcher button { min-height: 32px; padding-top: 6px; padding-bottom: 6px; }
+.phone .navigation-destinations row { min-height: 30px; }
+.phone .navigation-pin .navigation-unpin { min-width: 32px; opacity: 1; }
+.phone .music-queue-heading { padding: 8px 12px; }
+.phone .media-row menubutton > button,
+.phone .queue-list menubutton > button,
+.phone .download-actions > button,
+.phone .download-actions > menubutton > button,
+.phone .mini-layout .transport-buttons > button,
+.phone .mini-player-options > button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 6px;
+}
+.phone .compact-progress scale { padding: 6px 0 15px; }
+.phone .compact-progress scale:active slider { opacity: 1; }
+.phone .compact-player .player-item-menu button,
+.phone .music-options button { min-height: 32px; padding-top: 6px; padding-bottom: 6px; }
+.now-playing.phone-player .transport-buttons > button:not(.large-play) {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 6px;
+}

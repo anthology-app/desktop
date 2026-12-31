@@ -6,6 +6,7 @@ namespace Anthology {
         public string title;
         public string byline = "";
         public string? view_count_text;
+        public string? like_count_text;
         public string? published_text;
         public int64 published_at;
         public string? description;
@@ -57,6 +58,7 @@ namespace Anthology {
             live = item.get_boolean_member ("is_live");
             artwork_uri = read_artwork (item);
             view_count_text = read_display_text (item, "view_count_text");
+            like_count_text = read_display_text (item, "like_count_text");
             published_text = read_display_text (item, "published_text");
             if (item.has_member ("album_id") && item.has_member ("album_title"))
                 album = new MediaItem (item.get_string_member ("album_id"), "album", item.get_string_member ("album_title"));

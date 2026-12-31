@@ -48,7 +48,9 @@ namespace Anthology {
             options.menu_model = menu;
             header.append (options);
             heading.append (header);
-            radio_label = new Gtk.Label (""); radio_label.xalign = 0; radio_label.wrap = true; radio_label.add_css_class ("dim-label"); heading.append (radio_label);
+            radio_label = new Gtk.Label (""); radio_label.xalign = 0; radio_label.wrap = true;
+            radio_label.wrap_mode = Pango.WrapMode.WORD_CHAR;
+            radio_label.add_css_class ("dim-label"); heading.append (radio_label);
             stop_radio = new Gtk.Button.with_label (_("Stop Radio"));
             stop_radio.halign = Gtk.Align.START;
             stop_radio.clicked.connect (() => { coordinator.stop_radio (); });
@@ -56,6 +58,7 @@ namespace Anthology {
             append (heading);
             upcoming = new QueueView (coordinator, false, service);
             upcoming.widget.add_css_class ("queue-list");
+            upcoming.widget.update_property (Gtk.AccessibleProperty.LABEL, _("Up Next"), -1);
             upcoming.selected.connect ((mode, item) => { selected (item); });
             upcoming.widget.margin_start = upcoming.widget.margin_end = upcoming.widget.margin_bottom = 8;
             upcoming.details_requested.connect ((mode, item) => { details_requested (item); });
@@ -108,12 +111,17 @@ namespace Anthology {
             radio_label.visible = stop_radio.visible = coordinator.radio_seed != null;
             stop_radio.sensitive = !coordinator.busy;
             radio_label.label = coordinator.radio_seed == null ? "" : _("Radio based on %s").printf (coordinator.radio_seed.title);
+            radio_label.tooltip_text = radio_label.label;
         }
 
         public void set_dedicated (bool dedicated) {
             title.visible = !dedicated;
             summary.hexpand = dedicated;
             summary.xalign = dedicated ? 0 : 1;
+            // The header sits outside the scrolling list. Long radio seeds
+            // must leave space for the songs and Stop Radio on small screens.
+            radio_label.lines = dedicated ? 2 : -1;
+            radio_label.ellipsize = dedicated ? Pango.EllipsizeMode.END : Pango.EllipsizeMode.NONE;
         }
 
         public void preserve_position (bool keep_focus) {

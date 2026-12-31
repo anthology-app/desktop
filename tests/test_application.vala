@@ -1548,6 +1548,9 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     window.present ();
     window.lookup_action ("section").activate (new Variant.string ("music"));
     var song = new MediaItem ("aaaaaaaaaaa", "song", "First queue song");
+    song.byline = "Anthology Sessions";
+    song.view_count_text = "2,300,000 views";
+    song.like_count_text = "15000";
     song.artwork_uri = "https://i.ytimg.com/vi/fixture-art-0/hqdefault.jpg";
     yield c.add (song, "music", true);
     var next_song = new MediaItem ("bbbbbbbbbbb", "song", "Next queue song");
@@ -1616,7 +1619,7 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     window.show_player (); yield wait_for_expanded_music_player (window);
     var music_title = find_css_widget (music, "title-1", true);
     assert (music_title is Gtk.Label && music_title.get_parent () == music);
-    assert (settings.icon_name == "view-more-symbolic");
+    assert (settings.icon_name == "view-more-symbolic" && !settings.has_frame);
     settings.popdown (); yield delay ();
     backend.failure_reason = PlaybackFailure.AUDIO_OUTPUT;
     backend.failed (); yield delay ();
@@ -1629,8 +1632,12 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     var like = find_type (actions, typeof (MediaLikeButton)) as MediaLikeButton;
     var save = find_icon_button (actions, "Add to Playlist…", true);
     assert (like != null && save != null && like.sensitive);
+    assert (save.icon_name == "anthology-playlist-add-symbolic" && save.has_css_class ("flat"));
+    assert (like.child is Gtk.Image && like.has_css_class ("flat") && like.has_css_class ("circular"));
+    assert (like.icon_name == "anthology-thumbs-up-outline-symbolic" && like.tooltip_text == "Like");
     like.clicked (); while (like.working) yield delay (10);
     assert (like.active && (yield service.media_is_liked (song, "music")));
+    assert (like.icon_name == "thumbs-up-symbolic" && like.tooltip_text == "Unlike");
     save.clicked (); yield delay ();
     var chooser = find_message_dialog ("Add to Playlist"); assert (chooser != null && chooser.transient_for == window);
     chooser.response ("close"); chooser.close (); yield delay ();
@@ -1655,14 +1662,30 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
             assert (up_next != null);
             assert_inside_window (up_next, window);
             assert_inside_window (music, window);
-            assert_inside_window (actions, window); assert_inside_window (save, window);
+            assert_inside_window (actions, window);
+            foreach (var action in new Gtk.Widget[] {like, save, settings}) {
+                assert_inside_window (action, window);
+                Graphene.Rect action_bounds;
+                assert (action.compute_bounds (window, out action_bounds));
+                assert (action_bounds.size.width >= 44 && action_bounds.size.height >= 44);
+            }
             var transport = find_css_widget (music, "transport-buttons", true);
             foreach (string caption in new string[] {"Shuffle", "Previous (Ctrl+Alt+Left)", "Next (Ctrl+Alt+Right)", "Repeat Off"}) {
-                var button = find_icon_button (transport, caption, true); assert (button != null);
+                var button = find_icon_button (transport, caption, true); assert (button != null && button.has_css_class ("flat"));
                 assert_inside_window (button, window); assert (button.grab_focus ());
             }
             yield capture (window, "music-layout-%d-%s".printf (width, theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
             if (width == 360) {
+                var liked_color = like.child.get_color ();
+                assert (liked_color.equal (save.child.get_color ()));
+                like.clicked (); while (like.working) yield delay (10);
+                assert (!like.active && like.icon_name == "anthology-thumbs-up-outline-symbolic" && like.tooltip_text == "Like");
+                yield dismiss_fixture_notifications (window);
+                assert (like.child.get_color ().equal (liked_color));
+                yield capture (window, theme == Adw.ColorScheme.FORCE_LIGHT ? "music-layout-360-unliked-light" : "music-layout-360-unliked");
+                like.clicked (); while (like.working) yield delay (10);
+                assert (like.active && like.icon_name == "thumbs-up-symbolic");
+                yield dismiss_fixture_notifications (window);
                 for (int attempt = 0; (!settings.get_mapped () || settings.get_width () == 0) && attempt < 100; attempt++)
                     yield delay (20);
                 assert (settings.get_mapped () && settings.get_width () > 0);
@@ -1678,6 +1701,7 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
                 // Native popovers can extend beyond the parent window while
                 // staying on the monitor. Check their own usable content area.
                 assert (settings.popover.get_width () <= window.get_width ());
+                assert (find_button (settings.popover, "Add to Playlist…", true) != null);
                 assert_inside_window (share, settings.popover); assert_inside_window (radio, settings.popover);
                 yield capture (settings.popover, "music-options-360-%s".printf (theme == Adw.ColorScheme.FORCE_LIGHT ? "light" : "dark"));
                 settings.popdown (); yield delay ();
@@ -1700,6 +1724,17 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
             assert (window.visible_page == "player" && !queue.get_mapped ());
         }
     }
+    window.set_default_size (360, 480); yield delay ();
+    assert (music.has_css_class ("phone-player"));
+    assert_inside_window (actions, window);
+    assert_inside_window (find_css_widget (music, "transport-buttons", true), window);
+    yield capture (window, "music-layout-360-short");
+    yield open_playback_popover (settings);
+    assert (settings.popover.get_height () <= window.get_height ());
+    assert (collapse.grab_focus ()); yield delay ();
+    assert_inside_window (collapse, settings.popover);
+    settings.popdown ();
+    window.set_default_size (360, 700); yield delay ();
     queue_action.activate (null); yield delay ();
     var queue_position = queue_scroll.vadjustment;
     queue_position.value = 250;
@@ -1783,7 +1818,7 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     fresh.lookup_action ("leave-fullscreen").activate (null); yield delay ();
     assert (fresh_surface.get_width () == watch_width);
     yield fresh.prepare_close (); fresh.destroy ();
-    // The same queue can dock beside Now Playing or browsing. Video has its own queue.
+    // The music queue closes when leaving Now Playing. Video has its own queue.
     var queue_split = video_pane.get_ancestor (typeof (Adw.OverlaySplitView)) as Adw.OverlaySplitView;
     queue_action.activate (null);
     assert (!queue_action.get_enabled () && !queue_split.show_sidebar);
@@ -1792,7 +1827,7 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     queue_action.activate (null); yield delay ();
     assert (queue_split.show_sidebar && queue_split.sidebar.get_mapped ());
     window.show_browser (); yield delay ();
-    assert (queue_split.show_sidebar && queue_split.sidebar.get_mapped ());
+    assert (!queue_split.show_sidebar && !queue_split.sidebar.get_mapped ());
     yield c.select ("video", 0); yield delay ();
     assert (!window.lookup_action ("queue").get_enabled () && !queue_split.show_sidebar && !queue_split.sidebar.get_mapped ());
     window.show_player (); yield delay ();
@@ -3044,6 +3079,8 @@ private async void exercise_music_home (Adw.Application app) throws Error {
     assert (first_bounds.origin.y == second_bounds.origin.y && second_bounds.origin.x > first_bounds.origin.x);
     var first = find_card (quick, "song");
     assert (first != null && !first.item.byline.contains ("Artist 4"));
+    var pick_title = ((Gtk.Button) find_css_widget (first, "media-title")).child as Gtk.Label;
+    assert (pick_title != null && pick_title.lines == 1);
     assert (find_button (home, "Favorites Mix") != null && find_button (home, "Discovery Mix") != null);
     foreach (var theme in new Adw.ColorScheme[] {Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK}) {
         Adw.StyleManager.get_default ().color_scheme = theme; yield delay ();
@@ -3057,6 +3094,7 @@ private async void exercise_music_home (Adw.Application app) throws Error {
     assert (rows.get_child_at_index (0).compute_bounds (home, out first_bounds));
     assert (rows.get_child_at_index (1).compute_bounds (home, out second_bounds));
     assert (second_bounds.origin.x == first_bounds.origin.x);
+    assert (rows.max_children_per_line == 1 && pick_title.lines == 2);
     assert (rows.get_child_at_index (3).get_mapped () && !rows.get_child_at_index (4).get_mapped ());
     var show_all = find_button (home, "Show All"); assert (show_all != null && show_all.get_mapped ());
     show_all.clicked (); yield delay ();
@@ -3067,6 +3105,7 @@ private async void exercise_music_home (Adw.Application app) throws Error {
     assert (find_css_widget (home, "home-mixes").get_width () <= 360);
     yield capture (window, "music-home-360");
     window.set_default_size (1240, 900); yield delay ();
+    assert (rows.max_children_per_line == 4 && pick_title.lines == 1);
     first = find_card (find_css_widget (home, "quick-picks"), "song");
     string clicked = first.item.id;
     // A new history entry changes Quick Picks while the old card is pressed.
@@ -4650,7 +4689,9 @@ private async void exercise_ui (Adw.Application app) throws Error {
     assert (window.music.navigation.visible_page == search_origin && window.music.search.get_mapped ());
     assert (window.get_focus ().is_ancestor (window.music.search));
     yield c.add (new MediaItem ("bbbbbbbbbbb", "song", "Fixture & song"), "music");
-    window.lookup_action ("queue").activate (null);
+    window.lookup_action ("queue").activate (null); yield delay ();
+    assert (window.visible_page == "player");
+    window.show_browser (); yield delay ();
     var repeat = find_icon_button (window, "Repeat Off", true);
     assert (repeat != null);
     repeat.clicked ();
@@ -5169,7 +5210,7 @@ int main (string[] args) {
     ArtworkCache.network_enabled = false;
     HoverPreviews.get_default ().network_enabled = false;
     Adw.init ();
-    Gtk.IconTheme.get_for_display (Gdk.Display.get_default ()).add_resource_path ("/com/vysp3r/Anthology/icons");
+    configure_icons ();
     guard_fixture_input ();
     var css = new Gtk.CssProvider ();
     css.load_from_resource ("/com/vysp3r/Anthology/style.css");

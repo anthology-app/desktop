@@ -1,4 +1,46 @@
 namespace Anthology {
+    internal class PhoneNavigation : Gtk.Box {
+        private const string[] DESTINATIONS = {"home", "following", "library", "offline"};
+        private Gtk.ToggleButton[] buttons = {};
+        private Gtk.Label following;
+        public signal void selected (string destination);
+
+        public PhoneNavigation (bool offline) {
+            Object (orientation: Gtk.Orientation.HORIZONTAL, homogeneous: true);
+            add_css_class ("phone-navigation");
+            string[] icons = {"go-home-symbolic", "system-users-symbolic", "view-list-symbolic", "drive-harddisk-symbolic"};
+            for (int i = 0; i < DESTINATIONS.length; i++) {
+                string destination = DESTINATIONS[i];
+                if (destination == "offline" && !offline) continue;
+                var button = new Gtk.ToggleButton ();
+                button.add_css_class ("flat");
+                var box = new Gtk.Box (Gtk.Orientation.VERTICAL, 3);
+                box.valign = Gtk.Align.CENTER;
+                box.append (new Gtk.Image.from_icon_name (icons[i]));
+                var label = new Gtk.Label (NavigationPane.destination_title ("video", destination));
+                label.ellipsize = Pango.EllipsizeMode.END;
+                label.add_css_class ("caption");
+                if (destination == "following") following = label;
+                box.append (label);
+                button.child = box;
+                button.clicked.connect (() => { selected (destination); });
+                buttons += button;
+                append (button);
+            }
+            visible = false;
+        }
+
+        public void update (string section, string destination) {
+            following.label = section == "music" ? _("Artists") : _("Channels");
+            for (int i = 0; i < buttons.length; i++) {
+                var label = NavigationPane.destination_title (section, DESTINATIONS[i]);
+                buttons[i].tooltip_text = label;
+                buttons[i].update_property (Gtk.AccessibleProperty.LABEL, label, -1);
+                buttons[i].active = DESTINATIONS[i] == destination;
+            }
+        }
+    }
+
     public class NavigationPane : Gtk.Box {
         public signal void mode_requested (string mode);
         public signal void destination_requested (string destination);
@@ -106,13 +148,21 @@ namespace Anthology {
             }
             if (identical) return;
             pins = items;
-            var focus = (get_root () as Gtk.Window)?.get_focus ();
-            bool restore_focus = focus != null && focus.is_ancestor (pinned_rows);
+            // Keep the next shortcut in reach when unpinning far down a phone screen.
+            int index = 0;
+            var focused = pinned_rows.get_focus_child ();
+            if (focused != null) {
+                for (var row = focused.get_prev_sibling (); row != null; row = row.get_prev_sibling ()) index++;
+            }
             populate_pins ();
             pinned_section.visible = pins.length > 0;
-            if (restore_focus) {
+            if (focused != null) {
                 if (pins.length == 0) rows[4].grab_focus ();
-                else pinned_rows.get_first_child ().get_first_child ().grab_focus ();
+                else {
+                    var next = pinned_rows.get_first_child ();
+                    while (index-- > 0 && next.get_next_sibling () != null) next = next.get_next_sibling ();
+                    next.get_first_child ().grab_focus ();
+                }
             }
         }
 

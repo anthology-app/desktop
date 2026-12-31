@@ -132,6 +132,7 @@ namespace Anthology {
 
         public void set_video_thumbnail_width (int width) {
             thumbnail_width = width;
+            queue_view.set_video_thumbnail_width (width);
             if (preview_card != null) preview_card.set_video_thumbnail_width (width);
         }
 

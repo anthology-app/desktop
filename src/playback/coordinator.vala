@@ -1792,6 +1792,7 @@ namespace Anthology {
                 item.live = metadata.live;
                 item.kind = metadata.kind;
                 item.view_count_text = metadata.view_count_text ?? item.view_count_text;
+                item.like_count_text = metadata.like_count_text;
                 item.published_text = metadata.published_text ?? item.published_text;
                 if (item.live) { resume = 0; queue (mode).seconds = 0; }
                 queue (mode).invalidate_display ();

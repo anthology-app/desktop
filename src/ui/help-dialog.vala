@@ -26,7 +26,7 @@ namespace Anthology {
             });
             add_topic (topics, _("Playback and Queues"), {
                 _("Use an item’s menu to play it next or add it to the queue."),
-                _("For music, open Up Next. It opens beside the content on wide windows and on its own page on narrow windows. Video queues are on the watch page."),
+                _("Click the song bar to open the player, then choose Up Next. Ctrl+J opens the music queue directly. Video queues are on the watch page."),
                 _("Open Playback Statistics from the main menu to check the active decoder and dropped frames. Try Use Copy-Based Decoding if you see graphics problems."),
                 _("Desktop media controls can show the current cover while Anthology is hidden if artwork caching is enabled.")
             });
