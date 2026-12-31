@@ -28,7 +28,7 @@ int main (string[] args) {
         var theme = Gtk.IconTheme.get_for_display (Gdk.Display.get_default ());
         Anthology.configure_icons ();
         assert (theme.theme_name == "Adwaita");
-        var volume = Anthology.PlaybackControls.framed_volume ();
+        var volume = Anthology.PlaybackControls.volume_button ();
         assert (volume.get_minus_button ().icon_name == "value-decrease-symbolic");
         assert (volume.get_plus_button ().icon_name == "value-increase-symbolic");
         var names = new Regex ("[a-z0-9-]+-symbolic\\b");

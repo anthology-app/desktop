@@ -16,7 +16,6 @@ namespace Anthology {
         public bool working { get { return like != null && like.working; } }
         public signal void save_requested (MediaItem item);
         public signal void browse_requested (string mode, MediaItem item);
-        public signal void queue_requested ();
 
         public PlayerItemMenu (PlaybackCoordinator coordinator, LibraryService? service, MediaItem item, string mode, bool navigation = false) {
             Object (orientation: Gtk.Orientation.VERTICAL, spacing: 4);
@@ -51,7 +50,6 @@ namespace Anthology {
                     var radio = action (_("Start Radio"), "radio");
                     coordinator.bind_property ("busy", radio, "sensitive", BindingFlags.SYNC_CREATE | BindingFlags.INVERT_BOOLEAN);
                 }
-                if (mode == "music" && item.kind != "video") action (_("Up Next"), "queue");
                 if (!item.unavailable) action (mode == "music" ? _("Song Details") : _("Video Details"), "details");
             }
             if (!item.unavailable) {
@@ -82,7 +80,6 @@ namespace Anthology {
                 menu.close_menu ();
                 switch (kind) {
                     case "radio": menu.coordinator.start_radio.begin (menu.item); break;
-                    case "queue": menu.queue_requested (); break;
                     case "details": menu.browse_requested (menu.mode, menu.item); break;
                     case "browse": if (target != null) menu.browse_requested (menu.mode, target); break;
                 }
@@ -280,6 +277,7 @@ namespace Anthology {
         private string seek_mode;
         public Gtk.Scale seek_bar { get { return timeline; } }
         public Gtk.Box progress_row { get; private set; }
+        internal Gtk.Box? mini_time { get; private set; }
         public bool popover_open { get { return volume != null && volume.active; } }
         public bool show_duration { get { return remaining.visible; } set { remaining.visible = value; } }
         public bool show_queue_options {
@@ -317,7 +315,8 @@ namespace Anthology {
             if (compact) {
                 elapsed.xalign = 0; remaining.xalign = 1;
                 foreach (var time in new Gtk.Label[] {elapsed, remaining}) {
-                    time.add_css_class ("caption"); time.add_css_class ("dim-label"); time.width_chars = 8;
+                    time.add_css_class ("caption");
+                    if (video) { time.add_css_class ("dim-label"); time.width_chars = 8; }
                 }
             }
             timeline = new Gtk.Scale.with_range (Gtk.Orientation.HORIZONTAL, 0, 1, 1);
@@ -357,7 +356,18 @@ namespace Anthology {
             overlay.child = timeline;
             markers = new SponsorMarkers (timeline);
             overlay.add_overlay (markers);
-            progress.append (elapsed); progress.append (overlay); progress.append (remaining);
+            if (compact && !video) {
+                progress.append (overlay);
+                mini_time = new Gtk.Box (Gtk.Orientation.HORIZONTAL, 4);
+                mini_time.add_css_class ("dim-label");
+                mini_time.margin_end = 6;
+                mini_time.valign = Gtk.Align.CENTER;
+                mini_time.append (elapsed);
+                mini_time.append (new Gtk.Label ("/"));
+                mini_time.append (remaining);
+            } else {
+                progress.append (elapsed); progress.append (overlay); progress.append (remaining);
+            }
             progress.hexpand = true;
             if (!video && !compact) append (progress);
             var buttons = new Gtk.Box (Gtk.Orientation.HORIZONTAL, compact ? 4 : 12);
@@ -396,8 +406,12 @@ namespace Anthology {
                     coordinator.options.begin (coordinator.mode, q.shuffle, next_repeat_mode (q.repeat_mode));
                 }); buttons.append (repeat);
             }
+            if (compact && !video) {
+                foreach (var button in new Gtk.Button[] {shuffle, previous, next, repeat})
+                    button.add_css_class ("flat");
+            }
             if (!compact || video) {
-                volume = framed_volume (); volume.valign = Gtk.Align.CENTER; volume.value = coordinator.backend.volume;
+                volume = volume_button (); volume.valign = Gtk.Align.CENTER; volume.value = coordinator.backend.volume;
                 volume.tooltip_text = _("Volume");
                 volume.value_changed.connect ((value) => { if (!updating) coordinator.backend.volume = value; });
                 if (!video) progress.append (volume);
@@ -486,10 +500,11 @@ namespace Anthology {
 
         public override void dispose () { cancel_seek (); base.dispose (); }
 
-        public static Gtk.VolumeButton framed_volume () {
+        public static Gtk.VolumeButton volume_button (bool framed = true) {
             var button = new Gtk.VolumeButton ();
             button.get_minus_button ().icon_name = "value-decrease-symbolic";
             button.get_plus_button ().icon_name = "value-increase-symbolic";
+            if (!framed) return button;
             // GTK 4.14 added has-frame; keep the GTK 4.12 fallback usable too.
             if (button.get_class ().find_property ("has-frame") != null) button.set ("has-frame", true);
             else {

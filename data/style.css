@@ -99,14 +99,12 @@
 .playing-row { background: alpha(@accent_bg_color, 0.12); border-radius: 10px; }
 .playing-row .title, .playing-row .heading { color: @window_fg_color; }
 .compact-player {
-    padding: 0 12px 6px;
-    border-top: 1px solid alpha(currentColor, 0.09);
+    padding-bottom: 6px;
     background: @window_bg_color;
 }
-.compact-player.compact { padding-left: 6px; padding-right: 6px; }
-.compact-player > button { padding: 4px; }
+.mini-layout { margin: 0 12px; }
+.compact-player.compact .mini-layout { margin: 0 6px; }
 .mini-artwork-button, .mini-artwork-button:hover, .mini-artwork-button:active { padding: 0; border-radius: 7px; }
-.compact-player scale { margin: 0; padding-top: 3px; padding-bottom: 3px; }
 .compact-player .artwork { border-radius: 7px; }
 .floating-video-player {
     background: black;
@@ -203,9 +201,9 @@
 }
 
 .compact-player .playback-controls { padding: 0; }
-.compact-progress { margin-bottom: 4px; }
-.compact-progress scale { padding: 0; }
+.compact-progress scale { margin: 0; padding: 0 0 8px; min-height: 0; }
 .compact-progress scale trough,
+.compact-progress scale fill,
 .compact-progress scale highlight { min-height: 3px; border-radius: 0; }
 .compact-progress scale slider { min-width: 16px; min-height: 16px; opacity: 0; transition: opacity 120ms ease-out; }
 .compact-progress scale:hover slider,

@@ -1783,7 +1783,7 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     fresh.lookup_action ("leave-fullscreen").activate (null); yield delay ();
     assert (fresh_surface.get_width () == watch_width);
     yield fresh.prepare_close (); fresh.destroy ();
-    // The same queue can dock beside Now Playing or browsing. Video has its own queue.
+    // The music queue closes when leaving Now Playing. Video has its own queue.
     var queue_split = video_pane.get_ancestor (typeof (Adw.OverlaySplitView)) as Adw.OverlaySplitView;
     queue_action.activate (null);
     assert (!queue_action.get_enabled () && !queue_split.show_sidebar);
@@ -1792,7 +1792,7 @@ private async void exercise_music_player_layout (Adw.Application app) throws Err
     queue_action.activate (null); yield delay ();
     assert (queue_split.show_sidebar && queue_split.sidebar.get_mapped ());
     window.show_browser (); yield delay ();
-    assert (queue_split.show_sidebar && queue_split.sidebar.get_mapped ());
+    assert (!queue_split.show_sidebar && !queue_split.sidebar.get_mapped ());
     yield c.select ("video", 0); yield delay ();
     assert (!window.lookup_action ("queue").get_enabled () && !queue_split.show_sidebar && !queue_split.sidebar.get_mapped ());
     window.show_player (); yield delay ();
@@ -4650,7 +4650,9 @@ private async void exercise_ui (Adw.Application app) throws Error {
     assert (window.music.navigation.visible_page == search_origin && window.music.search.get_mapped ());
     assert (window.get_focus ().is_ancestor (window.music.search));
     yield c.add (new MediaItem ("bbbbbbbbbbb", "song", "Fixture & song"), "music");
-    window.lookup_action ("queue").activate (null);
+    window.lookup_action ("queue").activate (null); yield delay ();
+    assert (window.visible_page == "player");
+    window.show_browser (); yield delay ();
     var repeat = find_icon_button (window, "Repeat Off", true);
     assert (repeat != null);
     repeat.clicked ();
